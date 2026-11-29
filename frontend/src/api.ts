@@ -45,3 +45,37 @@ export const getDistricts = (state: string) =>
   getJson<{ state: string; districts: string[] }>(
     `/api/forms/cpgrams/districts?state=${encodeURIComponent(state)}`,
   ).then((d) => d.districts);
+
+export interface TurnAction {
+  field: string;
+  op: "set" | "clear";
+  value: string;
+}
+
+export interface TurnResponse {
+  transcript: string;
+  detected_language: string;
+  intent: "fill" | "correct" | "review" | "readback" | "clear" | "help" | "unknown";
+  actions: TurnAction[];
+  rejected: { field: string; value: unknown; reason: string; code?: string }[];
+  readback_text: string;
+  readback_audio_b64: string | null;
+  missing_required: string[];
+  timings_ms: Record<string, number>;
+  engine: string;
+  notes?: string[];
+}
+
+export async function textTurn(
+  transcript: string,
+  language: string,
+  formState: Record<string, string>,
+): Promise<TurnResponse> {
+  const r = await fetch("/api/voice/text-turn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transcript, language, form_state: formState }),
+  });
+  if (!r.ok) throw new Error(`text-turn failed: HTTP ${r.status}`);
+  return (await r.json()) as TurnResponse;
+}

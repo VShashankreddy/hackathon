@@ -17,9 +17,9 @@ Full brief: `docs/SPEC.md` (read it before big changes). Decisions log: `docs/DE
 **Milestones:**
 - M0 Setup — ✅ done
 - M1 Runs with zero keys (health/schema/districts API, replica form, Demo banner, compose+nginx) — ✅ done
-- M2 Text pipeline (normalize/validate/rule_parser/readback, /api/voice/text-turn, fillEngine, debug panel, tests) — ⏭ next
-- M3 Sarvam voice (recorder, /api/voice/turn, STT→LLM→TTS with fallbacks)
+- M2 Text pipeline (normalize/validate/rule_parser/readback, /api/voice/text-turn, fillEngine, debug panel, tests) — ✅ done (+ browser Web Speech STT pulled forward from M3)
+- M3 Sarvam voice (recorder, /api/voice/turn, STT→LLM→TTS with fallbacks) — ⏭ next
 - M4 Corrections & review gate (intents, ReviewModal, captcha+submit gating)
 - M5 Polish & docs (README, DEMO_SCRIPT, clean-clone check)
 
-**Status notes:** Docker CLI at /Applications/Docker.app/Contents/Resources/bin (not on default PATH). Backend dev: `cd backend && .venv/bin/pytest` / `.venv/bin/ruff check .`. Frontend: TS 7, Vite 8, Tailwind 4, React 19; `npm run build`. MicButton has hold/timer/Space but no recording yet; Review button only sets `reviewed` flag (modal in M4).
+**Status notes:** Docker CLI at /Applications/Docker.app/Contents/Resources/bin (not on default PATH). Backend: `cd backend && .venv/bin/pytest` (81 tests) / `.venv/bin/ruff check .`. Frontend: TS 7, Vite 8, Tailwind 4, React 19; `npm run build`. Pipeline lives in `backend/app/pipeline.py` (rules only so far); `llm_mapper.py` has JSON extraction but no Sarvam call yet. Sarvam API fields verified 29 Nov 2026 (see DECISIONS #14). Review button runs a "review" text turn and unlocks Submit; real ReviewModal is M4.

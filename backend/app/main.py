@@ -6,10 +6,13 @@ import asyncio
 import logging
 import random
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
+from app import pipeline
 from app.config import get_settings
 from app.forms import cpgrams
 
@@ -52,6 +55,25 @@ async def health() -> dict:
 @app.get("/api/forms/cpgrams/schema")
 async def cpgrams_schema() -> dict:
     return cpgrams.schema()
+
+
+class TextTurnIn(BaseModel):
+    transcript: str = Field(..., max_length=2000)
+    language: str = "te-IN"
+    form_state: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/api/voice/text-turn")
+async def voice_text_turn(body: TextTurnIn) -> dict:
+    out = pipeline.text_turn(body.transcript, body.language, body.form_state)
+    log.info(
+        "text-turn engine=%s intent=%s actions=%d rejected=%d",
+        out["engine"],
+        out["intent"],
+        len(out["actions"]),
+        len(out["rejected"]),
+    )
+    return out
 
 
 @app.get("/api/forms/cpgrams/states")

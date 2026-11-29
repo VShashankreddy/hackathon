@@ -14,3 +14,19 @@ export const INTRO: Record<LangCode, string> = {
   "en-IN":
     "This is the CPGRAMS registration form. Hold the button and tell me your name, gender, address, state, district, pincode, mobile and email.",
 };
+
+export const SAMPLES: { label: string; lang: LangCode; text: string }[] = [
+  {
+    label: "Telugu — full form",
+    lang: "te-IN",
+    text: "నా పేరు రమేష్ కుమార్, జెండర్ మేల్, అడ్రస్ 12-4-88 కాజీపేట, స్టేట్ తెలంగాణ, డిస్ట్రిక్ట్ వరంగల్... కాదు హన్మకొండ, పిన్ కోడ్ 506001, మొబైల్ నంబర్ 9848012345, ఈమెయిల్ ramesh.kumar@example.com.",
+  },
+  {
+    label: "Hinglish — full form",
+    lang: "hi-IN",
+    text: "Mera naam Ramesh Kumar hai, gender male, address 12-4-88 Kazipet, state Telangana, district Warangal nahi Hanamkonda, pincode 506001, mobile 9848012345, email ramesh.kumar@example.com.",
+  },
+  { label: "Correction — district", lang: "hi-IN", text: "District Warangal nahi, Hanamkonda" },
+  { label: "Correction — pincode (te)", lang: "te-IN", text: "పిన్ కోడ్ తప్పు, 506002" },
+  { label: "Review", lang: "en-IN", text: "review" },
+];
