@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TalkFill</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header>
+      <h1>TalkFill</h1>
+      <p class="sub">Live CPGRAMS voice fill — never auto-submits</p>
+    </header>
+
+    <section class="card" id="statusCard">
+      <div id="backendStatus">Checking backend…</div>
+      <div id="pageStatus" class="muted">Open https://pgportal.gov.in/Registration</div>
+    </section>
+
+    <section class="card">
+      <label for="lang">Language</label>
+      <select id="lang">
+        <option value="te-IN">Telugu (te-IN)</option>
+        <option value="hi-IN" selected>Hindi / Hinglish (hi-IN)</option>
+        <option value="en-IN">English (en-IN)</option>
+      </select>
+
+      <div class="row">
+        <button type="button" id="btnInspect">Inspect page</button>
+        <button type="button" id="btnMicPerm">Mic permission</button>
+      </div>
+
+      <button type="button" id="btnMic" class="mic" disabled>Hold to speak</button>
+      <p id="interim" class="interim" aria-live="polite"></p>
+
+      <label for="typed">Or type a turn</label>
+      <textarea id="typed" rows="3" placeholder="Mera naam Ramesh Kumar hai, gender male, state Telangana, district Hanamkonda…"></textarea>
+      <button type="button" id="btnSend">Send text turn</button>
+    </section>
+
+    <section class="card">
+      <h2>Last turn</h2>
+      <pre id="log" class="log">Ready.</pre>
+    </section>
+
+    <footer>
+      Backend: <code id="apiBase">http://localhost:8000</code>
+      · CAPTCHA &amp; Submit stay human
+    </footer>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

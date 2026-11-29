@@ -108,28 +108,38 @@ def main() -> int:
             ok = False
             print(f"STT  FAIL HTTP {r.status_code}: {short(r)}")
 
-        # 3) Chat.
-        model = env("SARVAM_LLM_MODEL", "sarvam-105b-conversations")
-        body = {
+        # 3) Chat (glm5.3-flash / gemma4 → /v2; conversations → /v1).
+        model = env("SARVAM_LLM_MODEL", "glm5.3-flash")
+        effort = env("SARVAM_LLM_REASONING_EFFORT", "low")
+        path = (
+            "/v1/chat/completions"
+            if model == "sarvam-105b-conversations"
+            else "/v2/chat/completions"
+        )
+        # Reasoning models bill thinking tokens against max_tokens — keep headroom.
+        body: dict = {
             "model": model,
             "messages": [
                 {"role": "system", "content": 'Reply with JSON only: {"ok": true}'},
                 {"role": "user", "content": "ping"},
             ],
             "temperature": 0.1,
-            "max_tokens": 50,
+            "max_tokens": 256,
         }
-        if model == "sarvam-105b":
-            body["reasoning_effort"] = None
+        if model.startswith("glm") or model.startswith("gemma") or model.startswith(
+            "deepseek"
+        ):
+            body["reasoning_effort"] = effort
         t = time.perf_counter()
-        r = c.post(f"{BASE}/v1/chat/completions", headers=h, json=body)
+        r = c.post(f"{BASE}{path}", headers=h, json=body)
         ms = round((time.perf_counter() - t) * 1000)
         if r.status_code == 200:
-            content = r.json()["choices"][0]["message"].get("content")
-            print(f"LLM  OK   {model} {ms} ms content={str(content)[:80]!r}")
+            msg = r.json()["choices"][0]["message"]
+            content = msg.get("content")
+            print(f"LLM  OK   {model} via {path} {ms} ms content={str(content)[:80]!r}")
         else:
             ok = False
-            print(f"LLM  FAIL {model} HTTP {r.status_code}: {short(r)}")
+            print(f"LLM  FAIL {model} via {path} HTTP {r.status_code}: {short(r)}")
 
     print("ALL OK" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 2

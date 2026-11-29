@@ -26,7 +26,7 @@ Theme: **Public infrastructure and civic services.** Target form for the draft: 
 - A developer "debug panel" (transcript, JSON actions, per-step latency) — great for the demo video.
 - Tests for the parsing/normalization logic.
 
-**Out of scope for now (do NOT build; just mention in README "Roadmap"):** Chrome extension for live .gov.in portals, screen-share/vision scanning, model switcher, CEIR/RTI forms, user accounts, databases.
+**Round-2 addition:** thin Chrome MV3 side panel under `extension/` for live `pgportal.gov.in/Registration` (DOM inspect + Select2 fill via same `/api/voice/text-turn`). Still out of scope for this draft: screen-share/vision scanning, model switcher, CEIR/RTI forms, web-search Q&A, user accounts, databases.
 
 **But design for the extension later:** keep the form-filling logic in a framework-agnostic module (`frontend/src/fill/fillEngine.ts`) that takes a field schema + actions and operates on real DOM elements by selector (native value setters + `input`/`change`/`blur` events, waiting for dependent dropdowns to populate). The React replica should render plain `<input>`, `<select>`, radio elements with stable `id`/`name` attributes so the same engine works on it and, later, on the real portal.
 
