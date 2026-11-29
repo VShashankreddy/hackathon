@@ -1,0 +1,25 @@
+# TalkFill — working notes for Claude Code
+
+Full brief: `docs/SPEC.md` (read it before big changes). Decisions log: `docs/DECISIONS.md`.
+
+**Product:** Voice-first filler for Indian gov forms (Scaler × Wispr hackathon, deadline 30 Nov 2026 23:59 IST). User speaks Telugu / Hindi / code-mixed → STT (Sarvam saaras:v4) → LLM mapping (sarvam-105b-conversations) → fields filled visibly → spoken read-back (bulbul TTS) → spoken corrections → review gate. Target: replica of CPGRAMS registration form.
+
+**Architecture:** `backend/` FastAPI (Python 3.12, httpx, pydantic v2, rapidfuzz, pytest) on :8000. `frontend/` React+TS+Vite+Tailwind, served by nginx (host :5173) which proxies `/api/*` → backend. Fill logic lives in framework-agnostic `frontend/src/fill/fillEngine.ts` (DOM selectors + native events) so it can be reused in a future Chrome extension.
+
+**Hard rules:**
+- Never hardcode/commit/log `SARVAM_API_KEY`; it lives only in git-ignored `.env`.
+- `docker compose up --build` must work with NO `.env` → Demo Mode (browser speech + rule parser + browser TTS).
+- Frontend uses relative `/api/...` URLs only.
+- TalkFill never clicks final Submit and never fills/solves the CAPTCHA.
+- Every Sarvam step must fall back gracefully (rules parser / browser TTS); demo never dead-ends.
+- Prefer simple working code; commit after each milestone; log choices in DECISIONS.md.
+
+**Milestones:**
+- M0 Setup — ✅ done
+- M1 Runs with zero keys (health/schema/districts API, replica form, Demo banner, compose+nginx) — ⏳ in progress
+- M2 Text pipeline (normalize/validate/rule_parser/readback, /api/voice/text-turn, fillEngine, debug panel, tests)
+- M3 Sarvam voice (recorder, /api/voice/turn, STT→LLM→TTS with fallbacks)
+- M4 Corrections & review gate (intents, ReviewModal, captcha+submit gating)
+- M5 Polish & docs (README, DEMO_SCRIPT, clean-clone check)
+
+**Status notes:** Docker not installed on dev machine at M0 (user installing).
