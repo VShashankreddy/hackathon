@@ -1,0 +1,151 @@
+:root {
+  --ink: #1a2332;
+  --muted: #5c6b7a;
+  --line: #d5dde5;
+  --bg: #f4f7fa;
+  --card: #ffffff;
+  --accent: #0b5fff;
+  --ok: #1b8f3a;
+  --warn: #a15c00;
+  --err: #b42318;
+  font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 12px;
+  background: linear-gradient(180deg, #e8eef5 0%, var(--bg) 40%);
+  color: var(--ink);
+  min-height: 100vh;
+}
+
+header h1 {
+  margin: 0;
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
+}
+
+.sub {
+  margin: 4px 0 12px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+
+label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin: 8px 0 4px;
+  color: var(--muted);
+}
+
+select,
+textarea,
+button {
+  width: 100%;
+  font: inherit;
+}
+
+select,
+textarea {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  background: #fff;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+button {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mic {
+  margin-top: 10px;
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+  font-weight: 600;
+  padding: 14px;
+}
+
+.mic.listening {
+  background: var(--err);
+  border-color: var(--err);
+}
+
+.interim {
+  min-height: 1.2em;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.log {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.72rem;
+  max-height: 220px;
+  overflow: auto;
+  background: #0f1720;
+  color: #d7e2ef;
+  padding: 8px;
+  border-radius: 8px;
+  margin: 0;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin-top: 4px;
+}
+
+.ok {
+  color: var(--ok);
+}
+.warn {
+  color: var(--warn);
+}
+.err {
+  color: var(--err);
+}
+
+footer {
+  font-size: 0.7rem;
+  color: var(--muted);
+  padding: 4px 2px 12px;
+}
+
+h2 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+}

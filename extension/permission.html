@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TalkFill mic permission</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 420px;
+        margin: 48px auto;
+        padding: 16px;
+        line-height: 1.45;
+      }
+      button {
+        padding: 10px 14px;
+        font-size: 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>TalkFill microphone</h1>
+    <p>
+      Chrome blocks mic access from the Side Panel until you grant it once in a
+      normal tab. Click below, allow the permission prompt, then return to the
+      TalkFill side panel.
+    </p>
+    <button id="ask" type="button">Allow microphone</button>
+    <p id="out"></p>
+    <script src="permission.js"></script>
+  </body>
+</html>

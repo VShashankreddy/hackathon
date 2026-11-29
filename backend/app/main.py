@@ -33,11 +33,15 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="TalkFill API", version="0.1.0", lifespan=lifespan)
 
-# Only needed when the frontend dev server is not proxying; nginx/Vite proxy
-# make requests same-origin in normal use.
+# Browser app (5173) + Chrome extension side panel (chrome-extension://…).
+# Extension calls http://localhost:8000 directly for live .gov.in fills.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_origin_regex=r"chrome-extension://.*",
     allow_methods=["*"],
     allow_headers=["*"],
 )
