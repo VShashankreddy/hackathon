@@ -1,12 +1,28 @@
 import { useState } from "react";
-import type { Health, TurnResponse } from "../api";
+import type { Health, TurnAction, TurnResponse } from "../api";
 import { SAMPLES, type LangCode } from "../languages";
+
+/** One turn as shown in the log, whichever endpoint produced it. */
+export interface DisplayTurn {
+  transcript: string;
+  intent: string;
+  engine: string;
+  language: string;
+  actions: TurnAction[];
+  rejected: TurnResponse["rejected"];
+  missing_required: string[];
+  reply: string;
+  reply_source?: string;
+  timings_ms: Record<string, number>;
+  notes?: string[];
+  error?: string | null;
+}
 
 export interface LogEntry {
   at: string;
   kind: "info" | "error" | "turn";
   text: string;
-  turn?: TurnResponse;
+  turn?: DisplayTurn;
   fillErrors?: string[];
 }
 
@@ -107,8 +123,10 @@ export function DebugPanel({ health, log, busy, onText }: Props) {
                   </div>
                   <div>
                     <span className="text-slate-400">intent:</span> {e.turn.intent}{" "}
-                    <span className="text-slate-400">engine:</span> {e.turn.engine}
+                    <span className="text-slate-400">engine:</span> {e.turn.engine}{" "}
+                    <span className="text-slate-400">lang:</span> {e.turn.language}
                   </div>
+                  {e.turn.error && <div className="text-red-300">error: {e.turn.error}</div>}
                   <pre className="whitespace-pre-wrap text-sky-200">
                     {JSON.stringify(
                       { actions: e.turn.actions, rejected: e.turn.rejected, missing: e.turn.missing_required },
@@ -117,8 +135,12 @@ export function DebugPanel({ health, log, busy, onText }: Props) {
                     )}
                   </pre>
                   <div>
-                    <span className="text-slate-400">read-back:</span> {e.turn.readback_text}
+                    <span className="text-slate-400">reply ({e.turn.reply_source ?? "template"}):</span>{" "}
+                    {e.turn.reply}
                   </div>
+                  {e.turn.notes && e.turn.notes.length > 0 && (
+                    <div className="text-amber-200">notes: {e.turn.notes.join(" · ")}</div>
+                  )}
                   {e.fillErrors && e.fillErrors.length > 0 && (
                     <div className="text-red-300">fill: {e.fillErrors.join("; ")}</div>
                   )}

@@ -1,4 +1,8 @@
-"""Smoke-test the three Sarvam APIs with tiny inputs. Never prints the key.
+"""Smoke-test the three Sarvam APIs. Never prints the key.
+
+STT and TTS get tiny inputs. The LLM gets the real /api/assist/turn prompt with the
+Hinglish demo sentence, tried on each route / "thinking off" variant, so the output
+tells you which one to configure (fastest OK line wins).
 
 Usage (from repo root, key in .env or the environment):
     cd backend && .venv/bin/python scripts/smoke_sarvam.py
@@ -34,6 +38,63 @@ def load_key() -> str:
 
 def env(name: str, default: str) -> str:
     return os.environ.get(name) or default
+
+
+DEMO_HI = (
+    "Mera naam Ramesh Kumar hai, gender male, address 12-4-88 Kazipet, state Telangana, "
+    "district Warangal nahi Hanamkonda, pincode 506001, mobile 9848012345, "
+    "email ramesh.kumar@example.com."
+)
+EXPECTED = {
+    "name": "Ramesh Kumar",
+    "gender": "Male",
+    "state": "Telangana",
+    "district": "Hanamkonda",
+    "pincode": "506001",
+    "mobile": "9848012345",
+    "email": "ramesh.kumar@example.com",
+}
+
+
+def brain_messages() -> list[dict[str, str]]:
+    """The exact prompt /api/assist/turn sends, for the Hinglish demo sentence."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.forms import cpgrams
+    from app.parse.brain import build_messages
+
+    fields = [
+        {
+            "key": f["id"],
+            "label": f["label"],
+            "type": f["type"],
+            "required": f["required"],
+            "options": f.get("options") or (cpgrams.states() if f["id"] == "state" else []),
+            "value": "India" if f["id"] == "country" else "",
+        }
+        for f in cpgrams.FIELDS
+    ]
+    page = {
+        "title": "CPGRAMS Registration",
+        "url": "http://localhost:5173/",
+        "text": "",
+        "fields": fields,
+    }
+    return build_messages(DEMO_HI, "hi-IN", page, [])
+
+
+def check_mapping(content: str) -> str:
+    from app.parse.llm_mapper import ExtractError, parse_mapping
+
+    try:
+        m = parse_mapping(content)
+    except ExtractError as e:
+        return f"invalid JSON ({e}): {content[:80]!r}"
+    got = {a.field: str(a.value) for a in m.actions}
+    wrong = [k for k, v in EXPECTED.items() if got.get(k, "").lower() != v.lower()]
+    return (
+        f"valid, intent={m.intent}, {len(EXPECTED) - len(wrong)}/{len(EXPECTED)} fields right"
+        + (f" (check: {', '.join(wrong)})" if wrong else "")
+    )
 
 
 def short(r: httpx.Response) -> str:
@@ -108,38 +169,51 @@ def main() -> int:
             ok = False
             print(f"STT  FAIL HTTP {r.status_code}: {short(r)}")
 
-        # 3) Chat (glm5.3-flash / gemma4 → /v2; conversations → /v1).
-        model = env("SARVAM_LLM_MODEL", "glm5.3-flash")
-        effort = env("SARVAM_LLM_REASONING_EFFORT", "low")
-        path = (
-            "/v1/chat/completions"
-            if model == "sarvam-105b-conversations"
-            else "/v2/chat/completions"
-        )
-        # Reasoning models bill thinking tokens against max_tokens — keep headroom.
-        body: dict = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": 'Reply with JSON only: {"ok": true}'},
-                {"role": "user", "content": "ping"},
-            ],
-            "temperature": 0.1,
-            "max_tokens": 256,
-        }
-        if model.startswith("glm") or model.startswith("gemma") or model.startswith(
-            "deepseek"
-        ):
-            body["reasoning_effort"] = effort
-        t = time.perf_counter()
-        r = c.post(f"{BASE}{path}", headers=h, json=body)
-        ms = round((time.perf_counter() - t) * 1000)
-        if r.status_code == 200:
-            msg = r.json()["choices"][0]["message"]
-            content = msg.get("content")
-            print(f"LLM  OK   {model} via {path} {ms} ms content={str(content)[:80]!r}")
-        else:
-            ok = False
-            print(f"LLM  FAIL {model} via {path} HTTP {r.status_code}: {short(r)}")
+        # 3) Chat. The docs disagree on how to turn sarvam-105b's thinking off and on which
+        #    route it lives, so try each variant with the REAL brain prompt and report.
+        model = env("SARVAM_LLM_MODEL", "sarvam-105b")
+        variants = [
+            ("/v1/chat/completions", None),
+            ("/v1/chat/completions", "none"),
+            ("/v2/chat/completions", None),
+        ]
+        if os.environ.get("SARVAM_LLM_PATH"):
+            variants.insert(0, (os.environ["SARVAM_LLM_PATH"], None))
+        messages = brain_messages()
+        any_llm_ok = False
+        for path, effort in variants:
+            body: dict = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.1,
+                "max_tokens": 1200,
+                "n": 1,
+                "reasoning_effort": effort,
+            }
+            label = f"{model} via {path} reasoning_effort={json.dumps(effort)}"
+            t = time.perf_counter()
+            try:
+                r = c.post(f"{BASE}{path}", headers=h, json=body, timeout=40)
+            except httpx.HTTPError as e:
+                print(f"LLM  FAIL {label}: {type(e).__name__}")
+                continue
+            ms = round((time.perf_counter() - t) * 1000)
+            if r.status_code != 200:
+                print(f"LLM  FAIL {label} HTTP {r.status_code}: {short(r)}")
+                continue
+            j = r.json()
+            msg = j["choices"][0]["message"]
+            usage = j.get("usage") or {}
+            thinking = bool(msg.get("reasoning_content"))
+            verdict = check_mapping(msg.get("content") or "")
+            any_llm_ok = any_llm_ok or verdict.startswith("valid")
+            print(
+                f"LLM  {'OK  ' if verdict.startswith('valid') else 'BAD '} {label} {ms} ms "
+                f"tokens={usage.get('completion_tokens')} thinking={'yes' if thinking else 'no'} "
+                f"→ {verdict}"
+            )
+        ok = ok and any_llm_ok
+        print("     Use the fastest OK variant: set SARVAM_LLM_PATH / SARVAM_LLM_REASONING_EFFORT.")
 
     print("ALL OK" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 2

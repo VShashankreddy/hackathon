@@ -108,6 +108,9 @@ PHRASES: dict[str, dict[str, str]] = {
         "missing": "Still needed: {items}.",
         "complete": "All required fields are filled.",
         "review": "Please check the form. Then type the security code yourself and press Submit.",
+        "stt_failed": "Sorry, the speech service did not work. Please try again, or type instead.",
+        "cant_answer": "Sorry, I can only answer questions about this page.",
+        "need_key": "Questions need the Sarvam key. I can still fill the form for you.",
         "help": "Hold the button and say your name, gender, address, state, district, pincode, "
         "mobile and email. To fix something, say for example: district Warangal not "
         "Hanamkonda. Say review when you are done.",
@@ -123,6 +126,9 @@ PHRASES: dict[str, dict[str, str]] = {
         "missing": "अभी बाकी है: {items}।",
         "complete": "सभी ज़रूरी जानकारी भर दी गई है।",
         "review": "कृपया फ़ॉर्म जाँच लीजिए। फिर सिक्योरिटी कोड खुद भरकर सबमिट दबाइए।",
+        "stt_failed": "माफ़ कीजिए, आवाज़ समझने की सेवा नहीं चली। फिर से बोलिए या टाइप कीजिए।",
+        "cant_answer": "माफ़ कीजिए, मैं सिर्फ़ इस पेज के बारे में जवाब दे सकता हूँ।",
+        "need_key": "सवालों के लिए Sarvam key चाहिए। फ़ॉर्म भरने में मैं फिर भी मदद कर सकता हूँ।",
         "help": "बटन दबाकर रखें और अपना नाम, जेंडर, पता, राज्य, जिला, पिनकोड, मोबाइल और ईमेल "
         "बताइए। गलती ठीक करने के लिए बोलिए: district Warangal नहीं Hanamkonda। "
         "पूरा होने पर review बोलिए।",
@@ -138,6 +144,9 @@ PHRASES: dict[str, dict[str, str]] = {
         "missing": "ఇంకా కావాలి: {items}.",
         "complete": "అవసరమైన అన్ని వివరాలు నింపబడ్డాయి.",
         "review": "దయచేసి ఫారం చెక్ చేయండి. తర్వాత సెక్యూరిటీ కోడ్ మీరే టైప్ చేసి సబ్మిట్ నొక్కండి.",
+        "stt_failed": "క్షమించండి, మాట గుర్తింపు పని చేయలేదు. మళ్ళీ చెప్పండి లేదా టైప్ చేయండి.",
+        "cant_answer": "క్షమించండి, నేను ఈ పేజీ గురించి మాత్రమే జవాబు చెప్పగలను.",
+        "need_key": "ప్రశ్నలకు Sarvam key కావాలి. ఫారం నింపడంలో మాత్రం సహాయం చేయగలను.",
         "help": "బటన్ నొక్కి పట్టుకుని మీ పేరు, జెండర్, అడ్రస్, రాష్ట్రం, జిల్లా, పిన్ కోడ్, మొబైల్, "
         "ఈమెయిల్ చెప్పండి. తప్పు సరిచేయడానికి ఇలా చెప్పండి: district వరంగల్ కాదు హన్మకొండ. "
         "అయిపోయాక review అని చెప్పండి.",
@@ -149,6 +158,11 @@ _SEP = {"en-IN": ", ", "hi-IN": ", ", "te-IN": ", "}
 
 def _lang(lang: str) -> str:
     return lang if lang in LABELS else "en-IN"
+
+
+def phrase(lang: str, key: str) -> str:
+    """A fixed phrase in te/hi/en (English for other languages)."""
+    return PHRASES[_lang(lang)][key]
 
 
 def speakable(field: str, value: str) -> str:

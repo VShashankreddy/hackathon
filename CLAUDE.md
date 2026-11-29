@@ -2,7 +2,7 @@
 
 Full brief: `docs/SPEC.md` (read it before big changes). Decisions log: `docs/DECISIONS.md`.
 
-**Product:** Voice-first filler for Indian gov forms (Scaler × Wispr hackathon, deadline 30 Nov 2026 23:59 IST). User speaks Telugu / Hindi / code-mixed → STT (saaras:v4) → LLM mapping (glm5.3-flash on /v2, reasoning_effort=low) → fields filled visibly → spoken read-back (bulbul TTS) → spoken corrections → review gate. Vision model reserved: gemma4. Target: replica of CPGRAMS registration form.
+**Product:** Voice-first filler for Indian gov forms (Scaler × Wispr hackathon, deadline 30 Nov 2026 23:59 IST). User speaks Telugu / Hindi / code-mixed → STT (saaras:v4) → brain LLM (sarvam-105b, thinking off) decides fill vs answer → fields filled visibly → spoken read-back (bulbul TTS) → spoken corrections → review gate. Vision model reserved: gemma4. Target: replica of CPGRAMS registration form.
 
 **Architecture:** `backend/` FastAPI (Python 3.12, httpx, pydantic v2, rapidfuzz, pytest) on :8000. `frontend/` React+TS+Vite+Tailwind, served by nginx (host :5173) which proxies `/api/*` → backend. `extension/` MV3 side panel for live `pgportal.gov.in` (DOM inspect + Select2-aware fill → same `/api/voice/text-turn`). Replica fill: `frontend/src/fill/fillEngine.ts`; live fill: `extension/fillLive.js`.
 
@@ -18,9 +18,9 @@ Full brief: `docs/SPEC.md` (read it before big changes). Decisions log: `docs/DE
 - M0 Setup — ✅ done
 - M1 Runs with zero keys (health/schema/districts API, replica form, Demo banner, compose+nginx) — ✅ done
 - M2 Text pipeline (normalize/validate/rule_parser/readback, /api/voice/text-turn, fillEngine, debug panel, tests) — ✅ done (+ browser Web Speech STT pulled forward from M3)
-- M3 Sarvam voice (recorder, /api/voice/turn, STT→LLM→TTS with fallbacks) — ⏭ next (smoke OK for glm5.3-flash)
+- M3 Sarvam voice — ✅ done as `/api/assist/turn` (recorder + page context + history → STT → brain → validate → reply → TTS, all with fallbacks); see SPEC "Round-2 addendum". Live-key check pending (run `scripts/smoke_sarvam.py`).
 - M3b Live extension (MV3 side panel, DOM inspect, Select2 fill on CPGRAMS Registration) — ✅ scaffolded
 - M4 Corrections & review gate (intents, ReviewModal, captcha+submit gating) — thin
 - M5 Polish & docs (README, DEMO_SCRIPT, clean-clone check) — README started
 
-**Status notes:** Docker Desktop CLI **not installed** on this machine right now — verify compose on a machine that has it before submit. Backend local: `cd backend && .venv/bin/uvicorn app.main:app --reload --port 8000` (Py3.9 needs `eval_type_backport`). Pipeline is rules-only so far; Sarvam clients not wired into `/api/voice/turn` yet. Extension maps logical fields → live names (`Sex` M/F/O, `Address1`, Select2 State/District); Hanamkonda→Hanumakonda in extension only.
+**Status notes:** Dev machine: Docker CLI at /Applications/Docker.app/Contents/Resources/bin (not on default PATH), Python 3.12 venv at `backend/.venv`. Backend: `.venv/bin/pytest` (107 tests, Sarvam mocked) / `.venv/bin/ruff check .`. Frontend: `npm run build`. Two turn endpoints: `/api/voice/text-turn` (no key, rule parser, Demo Mode) and `/api/assist/turn` (Sarvam; 503 without key). Templates speak fill/correct/review replies; LLM text only for answer/clarify (or languages without templates). `SARVAM_BASE_URL` env can point the backend at a local mock for testing. Extension (teammate) still uses text-turn; Hanamkonda→Hanumakonda mapping lives in `extension/mapping.js`. Open points (M4/M5, extension fixes, live-key model check) parked.

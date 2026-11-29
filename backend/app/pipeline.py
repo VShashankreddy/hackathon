@@ -6,6 +6,7 @@ and behind this, falling back to the same steps on failure.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -61,6 +62,17 @@ def finish_turn(
     }
 
 
+_QUESTION = re.compile(
+    r"\?|^\s*(what|why|how|which|when|where|who|can i|do i|kya|kaise|kyun|kaun|kab|kahan|"
+    r"क्या|कैसे|क्यों|कौन|ఏమి|ఎందుకు|ఎలా|ఏది|ఎప్పుడు)\b",
+    re.I,
+)
+
+
+def looks_like_question(text: str) -> bool:
+    return bool(_QUESTION.search(text))
+
+
 def text_turn(transcript: str, language: str, form_state: dict[str, Any] | None) -> dict[str, Any]:
     t0 = time.perf_counter()
     state = clean_state(form_state)
@@ -74,5 +86,8 @@ def text_turn(transcript: str, language: str, form_state: dict[str, Any] | None)
         engine="demo-rules",
         timings={"stt": 0, "llm": 0, "rules": round((t1 - t0) * 1000), "tts": 0},
     )
+    if out["intent"] == "unknown" and looks_like_question(transcript):
+        # Demo Mode has no LLM to answer questions about the page.
+        out["readback_text"] = readback.phrase(language, "need_key")
     out["timings_ms"]["total"] = round((time.perf_counter() - t0) * 1000)
     return out

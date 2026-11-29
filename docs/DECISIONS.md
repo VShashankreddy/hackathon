@@ -33,6 +33,17 @@ Short record of choices made without asking, so they can be revisited.
 | 26 | M3b | Replica district canonical stays `Hanamkonda`; live spelling `Hanumakonda` is mapped only in `extension/mapping.js`. | Avoid breaking Demo Mode select options. |
 | 27 | M3b | Live fill defaults `country=India` when the utterance omits it. | CPGRAMS Registration almost always uses India; reduces false `missing_required`. |
 
+| 28 | R2 | LLM is `sarvam-105b` with thinking off (supersedes #22's glm5.3-flash). Default route `/v1`; `SARVAM_LLM_PATH` overrides; `SARVAM_LLM_REASONING_EFFORT=none` is sent as JSON `null`. | User's plan. Docs conflict on null vs `"none"` and on route, so the smoke script tests all variants. |
+| 29 | R2 | One Sarvam endpoint `/api/assist/turn` (multipart: audio or transcript, language `auto`/code, page JSON, last-3-turn history) replaces the planned `/api/voice/turn`. `/api/voice/text-turn` stays for Demo Mode. | Same contract later serves the Chrome extension. |
+| 30 | R2 | Spoken replies: templates (`readback.py`) for fill/correct/review/readback/clear/help in te/hi/en; LLM text only for answer/clarify, or for languages without templates. | Read-back must match the validated values exactly. |
+| 31 | R2 | Reply language = manual override, else STT `language_code`, else script/Hinglish-word guess on typed text. | Auto-detect with an escape hatch. |
+| 32 | R2 | Page context is read from the DOM (`pageContext.ts`): field options as shown (e.g. loaded districts), current values, and `[data-talkfill-page-text]` text. Captcha/password/OTP/Aadhaar fields are dropped; Aadhaar- and mobile-like numbers in page text are masked server-side. | Mirrors what the extension's page reader will do. |
+| 33 | R2 | Answers are grounded in an Instructions panel built only from facts on pgportal.gov.in (home, FAQ, About, Contact; read 30 Nov 2026). OTP/login-ID details were not on those pages, so they are left out. Unanswerable → fixed "I can only answer about this page". | No invented government facts. |
+| 34 | R2 | Demo Mode questions (no key) get "Questions need the Sarvam key; I can still fill the form." | Rule parser can't answer. |
+| 35 | R2 | Fallbacks: STT error → spoken "try again or type" (turn ends); LLM HTTP error or bad JSON twice → rule parser (`engine: sarvam-fallback-rules`); TTS error → bulbul:v3 → browser voice. | Demo never dead-ends. |
+| 36 | R2 | Free-text "formal English" rewrite not built: the registration form has no description field. | Revisit with a grievance page / extension. |
+| 37 | R2 | `SARVAM_BASE_URL` env (default api.sarvam.ai) lets tests / local demos point at a mock. | E2E-tested the Sarvam path without a key. |
+
 ---
 
 ## What to validate
@@ -76,7 +87,7 @@ cd backend && .venv/bin/python scripts/smoke_sarvam.py
 |---|---|
 | TTS `bulbul:v4-flash` | HTTP 200 + audio bytes (or fallback `bulbul:v3`) |
 | STT `saaras:v4` | Transcript returned |
-| LLM `glm5.3-flash` via `/v2/chat/completions` | JSON-ish content; use `reasoning_effort=low` |
+| LLM `sarvam-105b` (thinking off) | Script tries `/v1` + `reasoning_effort: null`, `/v1` + `"none"`, `/v2` + `null` with the real brain prompt; pick the fastest line that says `valid … 7/7 fields right` |
 
 **Fail if:** script prints the API key; process crashes with no Demo fallback path documented.
 
@@ -128,5 +139,5 @@ cd backend && .venv/bin/python scripts/smoke_sarvam.py
 ## Revisit triggers
 
 - Live CPGRAMS renames fields or drops Select2 → update `extension/mapping.js` + `fillLive.js`  
-- Sarvam moves `glm5.3-flash` off `/v2` → update `config.chat_completions_path` + smoke script  
+- Smoke test shows a different route / thinking-off value for `sarvam-105b` → set `SARVAM_LLM_PATH` / `SARVAM_LLM_REASONING_EFFORT` (no code change)  
 - Judges’ Docker host has no Compose v2 → document `docker-compose` alias in README  

@@ -1,15 +1,20 @@
-import { LANGUAGES, type LangCode } from "../languages";
+import { LANGUAGES, type LangChoice } from "../languages";
 
 interface Props {
-  value: LangCode;
-  onChange: (l: LangCode) => void;
+  value: LangChoice;
+  onChange: (l: LangChoice) => void;
+  /** Offer "Auto-detect" (Sarvam mode only). */
+  allowAuto?: boolean;
 }
 
-export function LanguagePicker({ value, onChange }: Props) {
+const AUTO = { code: "auto" as const, label: "detect", native: "Auto" };
+
+export function LanguagePicker({ value, onChange, allowAuto }: Props) {
+  const items = allowAuto ? [AUTO, ...LANGUAGES] : LANGUAGES;
   return (
     <fieldset className="flex flex-wrap gap-2">
       <legend className="mb-1 text-sm font-semibold text-slate-700">Speak in</legend>
-      {LANGUAGES.map((l) => (
+      {items.map((l) => (
         <label
           key={l.code}
           className={`cursor-pointer rounded-md border-2 px-3 py-1.5 text-sm focus-within:ring-4 focus-within:ring-blue-400 ${
