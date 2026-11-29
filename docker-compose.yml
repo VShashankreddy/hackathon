@@ -1,0 +1,37 @@
+# Works with NO .env file: every variable has a default and the key is optional.
+# Compose reads ./.env automatically if it exists.
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      SARVAM_STT_MODEL: ${SARVAM_STT_MODEL:-saaras:v4}
+      SARVAM_STT_MODE: ${SARVAM_STT_MODE:-codemix}
+      SARVAM_LLM_MODEL: ${SARVAM_LLM_MODEL:-sarvam-105b-conversations}
+      SARVAM_TTS_MODEL: ${SARVAM_TTS_MODEL:-bulbul:v4-flash}
+      SARVAM_TTS_SPEAKER: ${SARVAM_TTS_SPEAKER:-}
+      SARVAM_TTS_FALLBACK_MODEL: ${SARVAM_TTS_FALLBACK_MODEL:-bulbul:v3}
+      SARVAM_TTS_FALLBACK_SPEAKER: ${SARVAM_TTS_FALLBACK_SPEAKER:-shubh}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).status==200 else 1)"
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

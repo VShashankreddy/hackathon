@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+html {
+  font-family: "Noto Sans", "Noto Sans Telugu", "Noto Sans Devanagari", system-ui, sans-serif;
+}
+
+/* Green flash applied by fillEngine to a changed field's wrapper (M2). */
+.talkfill-flash {
+  background-color: #bbf7d0;
+  box-shadow: 0 0 0 3px #16a34a;
+}
