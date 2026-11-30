@@ -205,3 +205,61 @@ Fields (match the real portal's labels and order; mark required with *):
 Project pitch (2–3 lines) · theme · problem · how it works (pipeline diagram in text/mermaid) · **Quick start:** `cp .env.example .env` (optional) → `docker compose up --build` → open `http://localhost:5173` · Demo Mode vs Sarvam mode · environment variables table · Sarvam models used and why · guardrails (no auto-submit, no CAPTCHA, human review, no data stored — audio is processed in memory and not persisted) · project structure · running tests · limitations · roadmap (Chrome extension for live pgportal.gov.in, more forms like CEIR/RTI, more languages, CSC operator mode) · "Built with voice-driven development using Wispr Flow" note · team. Microphone note: browsers allow mic only on `localhost` or HTTPS.
 
 Start now with M0, then M1.
+
+---
+
+## Round-2 addendum (30 Nov 2026) — Sarvam assist turn
+
+Decided with the team: keep the React replica + fixed CPGRAMS schema for now (Chrome extension later); no key → Demo Mode exactly as before; M4/M5 left open. New behaviour comes from one Sarvam endpoint. Choices are logged in `docs/DECISIONS.md` #28–37.
+
+### Step endpoints (preferred) — the frontend calls them in order
+
+| Endpoint | Body | Returns | No key | Sarvam fails |
+|---|---|---|---|---|
+| `POST /api/stt` | multipart: `audio`, `language` (`auto`/code), optional `state` (keyterms) | `{transcript, language, language_probability, model, timings_ms:{stt}}` | 503 `{"error":"sarvam_key_not_set"}` | 502 `{"error","step"}` |
+| `POST /api/brain` | JSON: `transcript, language, page_context{url,title,text,fields}, form_state, history` (last 3) | `{transcript, intent, actions, rejected, reply_text, reply_source, language, missing_required, engine, model, timings_ms:{llm,brain}, notes}` | rule parser (`engine: demo-rules`) | rule parser (`engine: sarvam-fallback-rules`) |
+| `POST /api/tts` | JSON: `text, language` | `{audio_b64, model, language, timings_ms:{tts}}` | 503 (browser voice) | 502 after v4-flash → v3 |
+
+`intent` ∈ fill · correct · question · clarify · review · readback · help. Code: `backend/app/services.py`.
+
+### `POST /api/assist/turn` (multipart/form-data, backward compatible: chains stt → brain → tts) — needs `SARVAM_API_KEY`, else 503
+
+| Field | Type | Notes |
+|---|---|---|
+| `audio` | file, optional | WebM/Opus (MP4 on Safari), ≤25 s, ≤5 MB |
+| `transcript` | text, optional | Typed text instead of audio (one of the two is required) |
+| `language` | text | `auto` (detect every turn) or `te-IN` / `hi-IN` / `en-IN` / other Indic codes as an override |
+| `page` | JSON | `{url, title, text, fields: [{key, label, type, required, format?, options?, value}]}` — captcha never sent |
+| `history` | JSON | Last 3 turns `[{user, reply}]` |
+| `speak` | bool, default true | `false` skips TTS |
+
+Response:
+```json
+{
+  "transcript": "...", "detected_language": "te-IN | null", "reply_language": "te-IN",
+  "intent": "fill|correct|review|readback|clear|help|answer|clarify|unknown",
+  "actions": [{"field": "district", "op": "set", "value": "Hanamkonda"}],
+  "rejected": [{"field": "pincode", "value": "50600", "reason": "must be 6 digits", "code": "digits6"}],
+  "missing_required": ["mobile"],
+  "reply_text": "...", "reply_source": "template | llm",
+  "reply_audio_b64": "<wav base64> | null", "tts_model": "bulbul:v4-flash | bulbul:v3 | null",
+  "timings_ms": {"stt": 0, "llm": 0, "tts": 0, "total": 0},
+  "engine": "sarvam | sarvam-fallback-rules", "error": "string | null", "notes": []
+}
+```
+
+### Pipeline (`backend/app/assist.py`)
+1. **STT** (`sarvam/stt.py`): `saaras:v4`, mode `codemix`, `language_code` = override or `unknown`, keyterms from the form. Failure → spoken "try again or type", turn ends, `error` set.
+2. **Reply language**: override → STT `language_code` → guess from typed text (script, Hinglish words).
+3. **Brain** (`parse/brain.py`): `sarvam-105b`, thinking off (`reasoning_effort: null`), system prompt with intents, format rules, few-shots (Telugu fill, Hinglish fill, correction, review, answer, clarify); user message carries page title/URL/text (≤8,000 chars, numbers masked), fields with current values/options, last 3 turns, reply language. Output `{"intent","actions","reply"}`; invalid JSON → one retry quoting the error → rule parser.
+4. **Validate** (`parse/validate.py`): same rules as Demo Mode; only fields present on the page; captcha always rejected.
+5. **Reply**: templates for form intents (te/hi/en); LLM `reply` for answer/clarify (fallback: "I can only answer questions about this page").
+6. **TTS** (`sarvam/tts.py`): `bulbul:v4-flash` → `bulbul:v3`/`shubh` → `null` (frontend uses the browser voice).
+
+### Frontend
+- Sarvam mode: hold-to-speak records with `audio/recorder.ts` and posts to `/api/assist/turn`; picker adds **Auto**; typed text and sample buttons also go to the assist turn; Sarvam audio plays, else browser voice; reply shown under the mic.
+- `pageContext.ts` reads fields/options/values from the DOM plus the `Instructions` panel text (facts from pgportal.gov.in only).
+- Demo Mode unchanged (`/api/voice/text-turn`).
+
+### Not built yet / open
+Free-text "formal English" rewrite (no description field on this form), M4 review modal, M5 docs/video, extension changes, live-key model check (`backend/scripts/smoke_sarvam.py`).

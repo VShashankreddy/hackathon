@@ -1,10 +1,15 @@
 export type LangCode = "te-IN" | "hi-IN" | "en-IN";
+/** "auto" = Sarvam detects the language every turn (Sarvam mode only). */
+export type LangChoice = LangCode | "auto";
 
 export const LANGUAGES: { code: LangCode; label: string; native: string }[] = [
   { code: "te-IN", label: "Telugu", native: "తెలుగు" },
   { code: "hi-IN", label: "Hindi", native: "हिन्दी" },
   { code: "en-IN", label: "English", native: "English" },
 ];
+
+export const AUTO_INTRO =
+  "Speak in any Indian language — TalkFill detects it and replies in the same language. Fill the form or ask about this page.";
 
 export const INTRO: Record<LangCode, string> = {
   "te-IN":
@@ -29,4 +34,6 @@ export const SAMPLES: { label: string; lang: LangCode; text: string }[] = [
   { label: "Correction — district", lang: "hi-IN", text: "District Warangal nahi, Hanamkonda" },
   { label: "Correction — pincode (te)", lang: "te-IN", text: "పిన్ కోడ్ తప్పు, 506002" },
   { label: "Review", lang: "en-IN", text: "review" },
+  { label: "Question (te)", lang: "te-IN", text: "ఈ ఫిర్యాదు చేయడానికి ఫీజు ఎంత?" },
+  { label: "Question (hi)", lang: "hi-IN", text: "RTI wali shikayat yahan kar sakte hain kya?" },
 ];

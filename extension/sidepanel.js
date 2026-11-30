@@ -1,5 +1,7 @@
 /**
- * Side panel UI: inspect live tab, speech/text → backend text-turn → fill page.
+ * Side panel UI: inspect live tab, speech/text → backend /api/brain → fill page
+ * → /api/tts (Sarvam voice; browser voice if no key or TTS fails).
+ * Speech-to-text here is still Chrome's own recognition (not /api/stt yet).
  */
 const API_BASE = "http://localhost:8000";
 const $ = (id) => document.getElementById(id);
@@ -7,7 +9,23 @@ const $ = (id) => document.getElementById(id);
 const state = {
   busy: false,
   recognition: null,
+  history: [], // last 3 turns: [{user, reply}]
+  audio: null,
 };
+
+// Logical TalkFill fields the brain may fill on CPGRAMS Registration (no captcha).
+const FIELDS = [
+  { key: "name", label: "Name", type: "text", required: true },
+  { key: "gender", label: "Gender", type: "radio", required: true, options: ["Male", "Female", "Transgender"] },
+  { key: "address", label: "Address", type: "textarea", required: true },
+  { key: "country", label: "Country", type: "select", required: true, options: ["India"] },
+  { key: "state", label: "State", type: "select", required: true },
+  { key: "district", label: "District", type: "select", required: true },
+  { key: "pincode", label: "Pincode", type: "text", required: true },
+  { key: "mobile", label: "Mobile Number", type: "text", required: true },
+  { key: "phone", label: "Phone Number", type: "text", required: false },
+  { key: "email", label: "E-mail Address", type: "email", required: false },
+];
 
 function log(text) {
   $("log").textContent = text;
@@ -19,14 +37,42 @@ async function apiHealth() {
   return r.json();
 }
 
-async function textTurn(transcript, language, form_state) {
-  const r = await fetch(`${API_BASE}/api/voice/text-turn`, {
+async function postJson(path, body) {
+  const r = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transcript, language, form_state }),
+    body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(`text-turn HTTP ${r.status}`);
+  if (!r.ok) {
+    let detail = `HTTP ${r.status}`;
+    try {
+      const j = await r.json();
+      detail = j.error || (typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail)) || detail;
+    } catch (_) {
+      /* keep status */
+    }
+    const err = new Error(`${path}: ${detail}`);
+    err.status = r.status;
+    throw err;
+  }
   return r.json();
+}
+
+/** One LLM call (or rule parser without a key) → intent, actions, reply_text. */
+function brain(transcript, language, form_state, tab) {
+  const fields = FIELDS.map((f) => ({ ...f, value: form_state[f.key] || "" }));
+  return postJson("/api/brain", {
+    transcript,
+    language,
+    page_context: { url: tab?.url || "", title: tab?.title || "", text: "", fields },
+    form_state,
+    history: state.history.slice(-3),
+  });
+}
+
+/** Sarvam voice for the reply; throws (503/502) so the caller can use the browser voice. */
+function tts(text, language) {
+  return postJson("/api/tts", { text, language });
 }
 
 async function activeTab() {
@@ -49,6 +95,28 @@ async function sendToTab(message) {
       files: ["mapping.js", "fillLive.js", "content.js"],
     });
     return chrome.tabs.sendMessage(tab.id, message);
+  }
+}
+
+function stopAudio() {
+  if (state.audio) state.audio.pause();
+  state.audio = null;
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+}
+
+/** Sarvam audio if available, else the browser voice. */
+async function speakReply(text, lang) {
+  if (!text) return "none";
+  stopAudio();
+  try {
+    const spoken = await tts(text, lang);
+    const a = new Audio(`data:audio/wav;base64,${spoken.audio_b64}`);
+    state.audio = a;
+    await a.play();
+    return spoken.model;
+  } catch (_) {
+    speak(text, lang);
+    return "browser voice";
   }
 }
 
@@ -95,27 +163,33 @@ async function runTurn(transcript) {
     const inspect = await sendToTab({ type: "TALKFILL_GET_STATE" });
     if (!inspect.ok) throw new Error(inspect.error || "get state failed");
     const lang = $("lang").value;
-    const turn = await textTurn(transcript, lang, inspect.form_state || {});
+    const tab = await activeTab();
+    const formState = inspect.form_state || {};
+    const t0 = performance.now();
+    const turn = await brain(transcript, lang, formState, tab);
+    const brainMs = Math.round(performance.now() - t0);
     const applied = await sendToTab({
       type: "TALKFILL_APPLY",
       actions: turn.actions || [],
     });
     if (!applied.ok) throw new Error(applied.error || "apply failed");
+    state.history = [...state.history, { user: transcript, reply: turn.reply_text }].slice(-3);
 
     const fillLines = (applied.results || [])
       .map((r) => `${r.logical || r.field}: ${r.ok ? "ok" : r.error}`)
       .join("\n");
-    log(
-      [
-        `intent: ${turn.intent} · engine: ${turn.engine}`,
-        `transcript: ${turn.transcript}`,
-        `actions: ${JSON.stringify(turn.actions)}`,
-        `fill:\n${fillLines}`,
-        `missing: ${(turn.missing_required || []).join(", ") || "(none)"}`,
-        `readback: ${turn.readback_text}`,
-      ].join("\n"),
-    );
-    speak(turn.readback_text, lang);
+    const lines = [
+      `intent: ${turn.intent} · engine: ${turn.engine} (${turn.model}) · brain ${brainMs} ms`,
+      `transcript: ${transcript}`,
+      `actions: ${JSON.stringify(turn.actions)}`,
+      `fill:\n${fillLines}`,
+      `missing: ${(turn.missing_required || []).join(", ") || "(none)"}`,
+      `reply (${turn.reply_source}): ${turn.reply_text}`,
+    ];
+    log(lines.join("\n"));
+    const t1 = performance.now();
+    const voice = await speakReply(turn.reply_text, turn.language || lang);
+    log([...lines, `voice: ${voice} · tts ${Math.round(performance.now() - t1)} ms`].join("\n"));
   } catch (e) {
     log(`ERROR: ${e.message}`);
   } finally {

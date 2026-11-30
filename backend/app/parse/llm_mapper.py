@@ -1,5 +1,4 @@
-"""LLM mapping helpers. The Sarvam chat call itself is wired in M3; this module
-already holds the robust JSON extraction + schema check it relies on."""
+"""LLM output handling: robust JSON extraction + schema check (used by parse/brain.py)."""
 
 from __future__ import annotations
 
@@ -9,18 +8,31 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-Intent = Literal["fill", "correct", "review", "readback", "clear", "help", "unknown"]
+Intent = Literal[
+    "fill",
+    "correct",
+    "review",
+    "readback",
+    "clear",
+    "help",
+    "question",
+    "answer",  # older name for "question"; normalized by services.brain
+    "clarify",
+    "unknown",
+]
 
 
 class MappedAction(BaseModel):
     field: str
     op: Literal["set", "clear"] = "set"
-    value: str | None = None
+    value: str | int | float | None = None
 
 
 class Mapping(BaseModel):
     intent: Intent = "fill"
     actions: list[MappedAction] = Field(default_factory=list)
+    # Spoken reply in the user's language (required for question / clarify).
+    reply: str | None = None
 
 
 class ExtractError(ValueError):

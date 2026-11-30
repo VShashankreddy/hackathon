@@ -25,7 +25,9 @@ cd hackathon
 docker compose up --build
 ```
 
-Open **http://localhost:5173**.
+Open **http://localhost:5173**. Without a key a "Sarvam API key not set" dialog explains Demo Mode — click **Continue in Demo Mode**.
+
+Stop: `Ctrl+C` (or `docker compose down` if you started with `-d`). Rebuild after pulling changes: `docker compose up --build`.
 
 You should see:
 
@@ -41,7 +43,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Defaults when keyed: `saaras:v4` · `glm5.3-flash` (`reasoning_effort=low`) · `bulbul:v4-flash` · vision reserved `gemma4`.
+Defaults when keyed: `saaras:v4` (speech-to-text, auto language detect) · `sarvam-105b` with thinking off (decides fill vs answer) · `bulbul:v4-flash` (spoken reply, `bulbul:v3` fallback) · vision reserved `gemma4`.
 
 ---
 
@@ -82,8 +84,9 @@ See [`.env.example`](.env.example). All are optional. Compose must start when `.
 | `SARVAM_API_KEY` | _(empty)_ | Unlocks Sarvam; empty → Demo Mode |
 | `SARVAM_STT_MODEL` | `saaras:v4` | Speech-to-text |
 | `SARVAM_STT_MODE` | `codemix` | STT output mode |
-| `SARVAM_LLM_MODEL` | `glm5.3-flash` | Transcript → field actions (`/v2/chat/completions`) |
-| `SARVAM_LLM_REASONING_EFFORT` | `low` | Credits: glm always thinks; low burns less |
+| `SARVAM_LLM_MODEL` | `sarvam-105b` | Brain: fill vs answer, maps speech to fields |
+| `SARVAM_LLM_REASONING_EFFORT` | `none` | `none` = thinking off (fastest); `low`/`medium`/`high` turn it on |
+| `SARVAM_LLM_PATH` | _(auto)_ | Force `/v1/chat/completions` or `/v2/chat/completions` |
 | `SARVAM_VISION_MODEL` | `gemma4` | Reserved for later screen vision |
 | `SARVAM_TTS_MODEL` | `bulbul:v4-flash` | Spoken read-back |
 | `SARVAM_TTS_FALLBACK_MODEL` | `bulbul:v3` | TTS fallback |

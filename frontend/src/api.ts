@@ -52,30 +52,125 @@ export interface TurnAction {
   value: string;
 }
 
-export interface TurnResponse {
-  transcript: string;
-  detected_language: string;
-  intent: "fill" | "correct" | "review" | "readback" | "clear" | "help" | "unknown";
-  actions: TurnAction[];
-  rejected: { field: string; value: unknown; reason: string; code?: string }[];
-  readback_text: string;
-  readback_audio_b64: string | null;
-  missing_required: string[];
-  timings_ms: Record<string, number>;
-  engine: string;
-  notes?: string[];
+export interface Rejected {
+  field: string;
+  value: unknown;
+  reason: string;
+  code?: string;
 }
 
-export async function textTurn(
-  transcript: string,
-  language: string,
-  formState: Record<string, string>,
-): Promise<TurnResponse> {
-  const r = await fetch("/api/voice/text-turn", {
+export interface PageField {
+  key: string;
+  label: string;
+  type: string;
+  required: boolean;
+  format?: string;
+  options?: string[];
+  value: string;
+}
+
+export interface PageContext {
+  url: string;
+  title: string;
+  text: string;
+  fields: PageField[];
+}
+
+export interface HistoryItem {
+  user: string;
+  reply: string;
+}
+
+/** A failed step: `status` 503 = no Sarvam key, 502 = Sarvam failed. */
+export class StepError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function postStep<T>(url: string, init: RequestInit): Promise<T> {
+  const r = await fetch(url, init);
+  if (!r.ok) {
+    let detail = `HTTP ${r.status}`;
+    try {
+      const j = (await r.json()) as { error?: string; detail?: unknown };
+      const d = j.error ?? j.detail;
+      if (d) detail = typeof d === "string" ? d : JSON.stringify(d);
+    } catch {
+      /* keep the status text */
+    }
+    throw new StepError(detail, r.status);
+  }
+  return (await r.json()) as T;
+}
+
+// ---------------------------------------------------------------- 1) speech-to-text
+
+export interface SttResponse {
+  transcript: string;
+  language: string;
+  language_probability: number | null;
+  model: string;
+  timings_ms: { stt: number };
+}
+
+export function sttStep(audio: Blob, filename: string, language: string, state?: string) {
+  const fd = new FormData();
+  fd.append("audio", audio, filename);
+  fd.append("language", language);
+  if (state) fd.append("state", state);
+  return postStep<SttResponse>("/api/stt", { method: "POST", body: fd });
+}
+
+// ---------------------------------------------------------------- 2) brain
+
+export type Intent = "fill" | "correct" | "question" | "clarify" | "review" | "readback" | "help";
+
+export interface BrainResponse {
+  transcript: string;
+  intent: Intent;
+  actions: TurnAction[];
+  rejected: Rejected[];
+  reply_text: string;
+  reply_source: "template" | "llm";
+  language: string;
+  missing_required: string[];
+  engine: "sarvam" | "sarvam-fallback-rules" | "demo-rules";
+  model: string;
+  timings_ms: { llm: number; brain: number };
+  notes: string[];
+}
+
+export function brainStep(body: {
+  transcript: string;
+  language: string;
+  page_context: PageContext;
+  form_state: Record<string, string>;
+  history: HistoryItem[];
+}) {
+  return postStep<BrainResponse>("/api/brain", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transcript, language, form_state: formState }),
+    body: JSON.stringify({ ...body, history: body.history.slice(-3) }),
   });
-  if (!r.ok) throw new Error(`text-turn failed: HTTP ${r.status}`);
-  return (await r.json()) as TurnResponse;
+}
+
+// ---------------------------------------------------------------- 3) text-to-speech
+
+export interface TtsResponse {
+  audio_b64: string;
+  model: string;
+  language: string;
+  timings_ms: { tts: number };
+}
+
+export function ttsStep(text: string, language: string) {
+  return postStep<TtsResponse>("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language }),
+  });
 }

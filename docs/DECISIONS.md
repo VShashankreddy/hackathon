@@ -33,6 +33,26 @@ Short record of choices made without asking, so they can be revisited.
 | 26 | M3b | Replica district canonical stays `Hanamkonda`; live spelling `Hanumakonda` is mapped only in `extension/mapping.js`. | Avoid breaking Demo Mode select options. |
 | 27 | M3b | Live fill defaults `country=India` when the utterance omits it. | CPGRAMS Registration almost always uses India; reduces false `missing_required`. |
 
+| 28 | R2 | LLM is `sarvam-105b` with thinking off (supersedes #22's glm5.3-flash). Default route `/v1`; `SARVAM_LLM_PATH` overrides; `SARVAM_LLM_REASONING_EFFORT=none` is sent as JSON `null`. | User's plan. Docs conflict on null vs `"none"` and on route, so the smoke script tests all variants. |
+| 29 | R2 | One Sarvam endpoint `/api/assist/turn` (multipart: audio or transcript, language `auto`/code, page JSON, last-3-turn history) replaces the planned `/api/voice/turn`. `/api/voice/text-turn` stays for Demo Mode. | Same contract later serves the Chrome extension. |
+| 30 | R2 | Spoken replies: templates (`readback.py`) for fill/correct/review/readback/clear/help in te/hi/en; LLM text only for answer/clarify, or for languages without templates. | Read-back must match the validated values exactly. |
+| 31 | R2 | Reply language = manual override, else STT `language_code`, else script/Hinglish-word guess on typed text. | Auto-detect with an escape hatch. |
+| 32 | R2 | Page context is read from the DOM (`pageContext.ts`): field options as shown (e.g. loaded districts), current values, and `[data-talkfill-page-text]` text. Captcha/password/OTP/Aadhaar fields are dropped; Aadhaar- and mobile-like numbers in page text are masked server-side. | Mirrors what the extension's page reader will do. |
+| 33 | R2 | Answers are grounded in an Instructions panel built only from facts on pgportal.gov.in (home, FAQ, About, Contact; read 30 Nov 2026). OTP/login-ID details were not on those pages, so they are left out. Unanswerable → fixed "I can only answer about this page". | No invented government facts. |
+| 34 | R2 | Demo Mode questions (no key) get "Questions need the Sarvam key; I can still fill the form." | Rule parser can't answer. |
+| 35 | R2 | Fallbacks: STT error → spoken "try again or type" (turn ends); LLM HTTP error or bad JSON twice → rule parser (`engine: sarvam-fallback-rules`); TTS error → bulbul:v3 → browser voice. | Demo never dead-ends. |
+| 36 | R2 | Free-text "formal English" rewrite not built: the registration form has no description field. | Revisit with a grievance page / extension. |
+| 37 | R2 | `SARVAM_BASE_URL` env (default api.sarvam.ai) lets tests / local demos point at a mock. | E2E-tested the Sarvam path without a key. |
+
+| 38 | R2 | Smoke test with the real key (30 Nov): `sarvam-105b` via `/v1/chat/completions` + `reasoning_effort: null` works — 1.2 s, no thinking tokens, 7/7 demo fields. Kept as default; no override needed. | Measured, not guessed. |
+| 39 | R2 | Pipeline split into `POST /api/stt`, `/api/brain`, `/api/tts` (services `stt()`, `brain()`, `tts()`); frontend chains them so the transcript shows, fields fill and the reply text appears before TTS audio is ready. `/api/assist/turn` stays as a wrapper. | Lower perceived latency; each step testable and replaceable. |
+| 40 | R2 | `/api/brain` is ONE LLM call returning intent + actions + reply; no separate intent classifier. Without a key it runs the rule parser (Demo Mode uses it too). | One round-trip; Demo Mode on the same path. |
+| 41 | R2 | Public brain intents: fill, correct, question, clarify, review, readback, help. LLM "answer" → question; "clear" → correct (actions carry `op: "clear"`); nothing usable → clarify. A turn whose values are all rejected stays fill/correct so the rejection reason is read back. | Spec's intent list without losing clear/reject behaviour. |
+| 42 | R2 | Question replies must come from page/instructions text; otherwise "I don't know from this page" (te/hi/en). The few-shot example now uses the page's fee fact instead of OTP (OTP not confirmed on pgportal). | No invented facts. |
+| 43 | R2 | Error shapes: no key → 503 `{"error":"sarvam_key_not_set"}`; Sarvam failure → 502 `{"error": "<readable reason>", "step"}`. Brain never 503s. Frontend: STT failure → spoken "try again or type"; TTS failure/503 → browser voice. | Matches the brief; demo never dead-ends. |
+| 44 | R2 | `form_state` sent to `/api/brain` overrides page field values, and the prompt shows those merged values (a test caught the prompt showing stale page values). captcha/OTP/password/Aadhaar keys are stripped from page_context and form_state and never returned. | Corrections need the real current values. |
+| 45 | R2 | Extension: `/api/brain` + `/api/tts` wired; mic still Chrome speech recognition. `/api/stt` in the side panel deferred (needs MediaRecorder + live-portal test). | Within the 45-min budget without shipping untested audio code. |
+
 ---
 
 ## What to validate
@@ -76,7 +96,7 @@ cd backend && .venv/bin/python scripts/smoke_sarvam.py
 |---|---|
 | TTS `bulbul:v4-flash` | HTTP 200 + audio bytes (or fallback `bulbul:v3`) |
 | STT `saaras:v4` | Transcript returned |
-| LLM `glm5.3-flash` via `/v2/chat/completions` | JSON-ish content; use `reasoning_effort=low` |
+| LLM `sarvam-105b` (thinking off) | Script tries `/v1` + `reasoning_effort: null`, `/v1` + `"none"`, `/v2` + `null` with the real brain prompt; pick the fastest line that says `valid … 7/7 fields right` |
 
 **Fail if:** script prints the API key; process crashes with no Demo fallback path documented.
 
@@ -128,5 +148,5 @@ cd backend && .venv/bin/python scripts/smoke_sarvam.py
 ## Revisit triggers
 
 - Live CPGRAMS renames fields or drops Select2 → update `extension/mapping.js` + `fillLive.js`  
-- Sarvam moves `glm5.3-flash` off `/v2` → update `config.chat_completions_path` + smoke script  
+- Smoke test shows a different route / thinking-off value for `sarvam-105b` → set `SARVAM_LLM_PATH` / `SARVAM_LLM_REASONING_EFFORT` (no code change)  
 - Judges’ Docker host has no Compose v2 → document `docker-compose` alias in README  
