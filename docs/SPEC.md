@@ -212,7 +212,17 @@ Start now with M0, then M1.
 
 Decided with the team: keep the React replica + fixed CPGRAMS schema for now (Chrome extension later); no key → Demo Mode exactly as before; M4/M5 left open. New behaviour comes from one Sarvam endpoint. Choices are logged in `docs/DECISIONS.md` #28–37.
 
-### `POST /api/assist/turn` (multipart/form-data) — needs `SARVAM_API_KEY`, else 503
+### Step endpoints (preferred) — the frontend calls them in order
+
+| Endpoint | Body | Returns | No key | Sarvam fails |
+|---|---|---|---|---|
+| `POST /api/stt` | multipart: `audio`, `language` (`auto`/code), optional `state` (keyterms) | `{transcript, language, language_probability, model, timings_ms:{stt}}` | 503 `{"error":"sarvam_key_not_set"}` | 502 `{"error","step"}` |
+| `POST /api/brain` | JSON: `transcript, language, page_context{url,title,text,fields}, form_state, history` (last 3) | `{transcript, intent, actions, rejected, reply_text, reply_source, language, missing_required, engine, model, timings_ms:{llm,brain}, notes}` | rule parser (`engine: demo-rules`) | rule parser (`engine: sarvam-fallback-rules`) |
+| `POST /api/tts` | JSON: `text, language` | `{audio_b64, model, language, timings_ms:{tts}}` | 503 (browser voice) | 502 after v4-flash → v3 |
+
+`intent` ∈ fill · correct · question · clarify · review · readback · help. Code: `backend/app/services.py`.
+
+### `POST /api/assist/turn` (multipart/form-data, backward compatible: chains stt → brain → tts) — needs `SARVAM_API_KEY`, else 503
 
 | Field | Type | Notes |
 |---|---|---|

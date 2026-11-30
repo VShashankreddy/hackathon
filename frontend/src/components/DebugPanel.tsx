@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Health, TurnAction, TurnResponse } from "../api";
+import type { Health, Rejected, TurnAction } from "../api";
 import { SAMPLES, type LangCode } from "../languages";
 
 /** One turn as shown in the log, whichever endpoint produced it. */
@@ -9,11 +9,13 @@ export interface DisplayTurn {
   engine: string;
   language: string;
   actions: TurnAction[];
-  rejected: TurnResponse["rejected"];
+  rejected: Rejected[];
   missing_required: string[];
   reply: string;
   reply_source?: string;
   timings_ms: Record<string, number>;
+  /** Which model answered each step, e.g. {stt: "saaras:v4", brain: "sarvam-105b"}. */
+  models?: Record<string, string>;
   notes?: string[];
   error?: string | null;
 }
@@ -125,6 +127,16 @@ export function DebugPanel({ health, log, busy, onText }: Props) {
                     <span className="text-slate-400">intent:</span> {e.turn.intent}{" "}
                     <span className="text-slate-400">engine:</span> {e.turn.engine}{" "}
                     <span className="text-slate-400">lang:</span> {e.turn.language}
+                  </div>
+                  <div>
+                    <span className="text-slate-400">steps:</span>{" "}
+                    {(["stt", "brain", "fill", "tts"] as const)
+                      .filter((k) => e.turn?.timings_ms[k] !== undefined)
+                      .map((k) => {
+                        const m = e.turn?.models?.[k];
+                        return `${k} ${e.turn?.timings_ms[k]}ms${m ? ` (${m})` : ""}`;
+                      })
+                      .join(" → ")}
                   </div>
                   {e.turn.error && <div className="text-red-300">error: {e.turn.error}</div>}
                   <pre className="whitespace-pre-wrap text-sky-200">

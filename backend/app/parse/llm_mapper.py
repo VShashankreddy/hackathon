@@ -9,7 +9,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 Intent = Literal[
-    "fill", "correct", "review", "readback", "clear", "help", "answer", "clarify", "unknown"
+    "fill",
+    "correct",
+    "review",
+    "readback",
+    "clear",
+    "help",
+    "question",
+    "answer",  # older name for "question"; normalized by services.brain
+    "clarify",
+    "unknown",
 ]
 
 
@@ -22,7 +31,7 @@ class MappedAction(BaseModel):
 class Mapping(BaseModel):
     intent: Intent = "fill"
     actions: list[MappedAction] = Field(default_factory=list)
-    # Spoken reply in the user's language (required for answer / clarify).
+    # Spoken reply in the user's language (required for question / clarify).
     reply: str | None = None
 
 

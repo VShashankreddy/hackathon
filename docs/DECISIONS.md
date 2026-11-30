@@ -44,6 +44,15 @@ Short record of choices made without asking, so they can be revisited.
 | 36 | R2 | Free-text "formal English" rewrite not built: the registration form has no description field. | Revisit with a grievance page / extension. |
 | 37 | R2 | `SARVAM_BASE_URL` env (default api.sarvam.ai) lets tests / local demos point at a mock. | E2E-tested the Sarvam path without a key. |
 
+| 38 | R2 | Smoke test with the real key (30 Nov): `sarvam-105b` via `/v1/chat/completions` + `reasoning_effort: null` works — 1.2 s, no thinking tokens, 7/7 demo fields. Kept as default; no override needed. | Measured, not guessed. |
+| 39 | R2 | Pipeline split into `POST /api/stt`, `/api/brain`, `/api/tts` (services `stt()`, `brain()`, `tts()`); frontend chains them so the transcript shows, fields fill and the reply text appears before TTS audio is ready. `/api/assist/turn` stays as a wrapper. | Lower perceived latency; each step testable and replaceable. |
+| 40 | R2 | `/api/brain` is ONE LLM call returning intent + actions + reply; no separate intent classifier. Without a key it runs the rule parser (Demo Mode uses it too). | One round-trip; Demo Mode on the same path. |
+| 41 | R2 | Public brain intents: fill, correct, question, clarify, review, readback, help. LLM "answer" → question; "clear" → correct (actions carry `op: "clear"`); nothing usable → clarify. A turn whose values are all rejected stays fill/correct so the rejection reason is read back. | Spec's intent list without losing clear/reject behaviour. |
+| 42 | R2 | Question replies must come from page/instructions text; otherwise "I don't know from this page" (te/hi/en). The few-shot example now uses the page's fee fact instead of OTP (OTP not confirmed on pgportal). | No invented facts. |
+| 43 | R2 | Error shapes: no key → 503 `{"error":"sarvam_key_not_set"}`; Sarvam failure → 502 `{"error": "<readable reason>", "step"}`. Brain never 503s. Frontend: STT failure → spoken "try again or type"; TTS failure/503 → browser voice. | Matches the brief; demo never dead-ends. |
+| 44 | R2 | `form_state` sent to `/api/brain` overrides page field values, and the prompt shows those merged values (a test caught the prompt showing stale page values). captcha/OTP/password/Aadhaar keys are stripped from page_context and form_state and never returned. | Corrections need the real current values. |
+| 45 | R2 | Extension: `/api/brain` + `/api/tts` wired; mic still Chrome speech recognition. `/api/stt` in the side panel deferred (needs MediaRecorder + live-portal test). | Within the 45-min budget without shipping untested audio code. |
+
 ---
 
 ## What to validate

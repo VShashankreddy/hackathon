@@ -11,12 +11,13 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app import assist, pipeline
+from app import assist, pipeline, services
 from app.config import get_settings
 from app.forms import cpgrams
-from app.sarvam.client import close_client
+from app.sarvam.client import SarvamError, close_client
 
 settings = get_settings()
 logging.basicConfig(
@@ -138,6 +139,92 @@ async def assist_turn(
         out["timings_ms"],
         f" error={out['error']}" if out["error"] else "",
     )
+    return out
+
+
+# ---------------------------------------------------------------- step-by-step pipeline
+
+
+def _no_key() -> JSONResponse:
+    return JSONResponse(status_code=503, content={"error": "sarvam_key_not_set"})
+
+
+def _sarvam_failed(e: SarvamError) -> JSONResponse:
+    return JSONResponse(status_code=502, content={"error": str(e), "step": e.step})
+
+
+@app.post("/api/stt")
+async def api_stt(
+    audio: UploadFile = File(...),
+    language: str = Form("auto"),
+    state: str | None = Form(None),
+) -> Any:
+    """Speech-to-text (Sarvam saaras:v4). → {transcript, language, timings_ms}."""
+    if not settings.sarvam_key_set:
+        return _no_key()
+    data = await audio.read()
+    if not data:
+        raise HTTPException(status_code=422, detail="empty audio")
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="audio too large (max ~25 s)")
+    try:
+        out = await services.stt(
+            data,
+            filename=audio.filename or "speech.webm",
+            content_type=audio.content_type or "audio/webm",
+            language=language,
+            state=state,
+        )
+    except SarvamError as e:
+        return _sarvam_failed(e)
+    log.info("stt lang=%s chars=%d %s", out["language"], len(out["transcript"]), out["timings_ms"])
+    return out
+
+
+class BrainIn(BaseModel):
+    transcript: str = Field(..., max_length=2000)
+    language: str = "auto"
+    page_context: dict[str, Any] = Field(default_factory=dict)
+    form_state: dict[str, Any] = Field(default_factory=dict)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=10)
+
+
+@app.post("/api/brain")
+async def api_brain(body: BrainIn) -> dict:
+    """One LLM call → intent + actions + reply (rule parser without a key / on failure)."""
+    out = await services.brain(
+        transcript=body.transcript,
+        language=body.language,
+        page_context=body.page_context,
+        form_state=body.form_state,
+        history=body.history[-3:],
+    )
+    log.info(
+        "brain engine=%s intent=%s actions=%d rejected=%d %s",
+        out["engine"],
+        out["intent"],
+        len(out["actions"]),
+        len(out["rejected"]),
+        out["timings_ms"],
+    )
+    return out
+
+
+class TtsIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2500)
+    language: str = "en-IN"
+
+
+@app.post("/api/tts")
+async def api_tts(body: TtsIn) -> Any:
+    """Text-to-speech (bulbul:v4-flash → bulbul:v3). → {audio_b64, model, timings_ms}."""
+    if not settings.sarvam_key_set:
+        return _no_key()
+    try:
+        out = await services.tts(body.text, body.language)
+    except SarvamError as e:
+        return _sarvam_failed(e)
+    log.info("tts model=%s %s", out["model"], out["timings_ms"])
     return out
 
 

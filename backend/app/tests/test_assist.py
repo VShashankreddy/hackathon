@@ -2,115 +2,25 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 
 from app import assist
 from app.config import get_settings
-from app.forms import cpgrams
 from app.main import app
-from app.sarvam import client as sarvam_client
-
-FAKE_KEY = "test-key-should-never-leak"
-WAV_B64 = base64.b64encode(b"RIFF....WAVEfake").decode()
-
-FILL_JSON = {
-    "intent": "fill",
-    "actions": [
-        {"field": "name", "op": "set", "value": "Ramesh Kumar"},
-        {"field": "gender", "op": "set", "value": "Male"},
-        {"field": "state", "op": "set", "value": "Telangana"},
-        {"field": "district", "op": "set", "value": "hanumakonda"},
-        {"field": "pincode", "op": "set", "value": 506001},
-        {"field": "mobile", "op": "set", "value": "+91 98480 12345"},
-    ],
-    "reply": None,
-}
-
-
-def page(**values: str) -> dict[str, Any]:
-    fields = []
-    for f in cpgrams.FIELDS:
-        fields.append(
-            {
-                "key": f["id"],
-                "label": f["label"],
-                "type": f["type"],
-                "required": f["required"],
-                "options": f.get("options") or (cpgrams.states() if f["id"] == "state" else []),
-                "value": values.get(f["id"], "India" if f["id"] == "country" else ""),
-            }
-        )
-    return {
-        "url": "http://localhost:5173/",
-        "title": "CPGRAMS Registration",
-        "text": "Mobile number is used to send an OTP. Aadhaar 1234 5678 9012 is not needed.",
-        "fields": fields,
-    }
-
-
-class FakeSarvam:
-    """Routes requests by path; each route is a list of responses used in order."""
-
-    def __init__(self) -> None:
-        self.routes: dict[str, list[httpx.Response]] = {}
-        self.calls: list[httpx.Request] = []
-
-    def on(self, path: str, *responses: httpx.Response) -> FakeSarvam:
-        self.routes[path] = list(responses)
-        return self
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        self.calls.append(request)
-        queue = self.routes.get(request.url.path)
-        if not queue:
-            return httpx.Response(404, json={"error": f"no fake for {request.url.path}"})
-        return queue.pop(0) if len(queue) > 1 else queue[0]
-
-    def bodies(self, path: str) -> list[dict[str, Any]]:
-        return [json.loads(r.content) for r in self.calls if r.url.path == path]
-
-
-def chat_resp(content: Any) -> httpx.Response:
-    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
-    return httpx.Response(
-        200,
-        json={
-            "choices": [
-                {"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}
-            ]
-        },
-    )
-
-
-def tts_ok() -> httpx.Response:
-    return httpx.Response(200, json={"request_id": "r", "audios": [WAV_B64]})
-
-
-@pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSarvam:
-    f = FakeSarvam()
-    monkeypatch.setattr(get_settings(), "sarvam_api_key", SecretStr(FAKE_KEY))
-    monkeypatch.setattr(
-        sarvam_client,
-        "get_client",
-        lambda: httpx.AsyncClient(
-            base_url=sarvam_client.BASE_URL, transport=httpx.MockTransport(f.handler)
-        ),
-    )
-
-    async def no_sleep(_s: float) -> None:
-        return None
-
-    monkeypatch.setattr(sarvam_client.asyncio, "sleep", no_sleep)
-    return f
-
+from app.tests.sarvam_fakes import (
+    FAKE_KEY,
+    FILL_JSON,
+    WAV_B64,
+    FakeSarvam,
+    chat_resp,
+    page,
+    tts_ok,
+)
 
 client = TestClient(app)
 
@@ -272,7 +182,7 @@ def test_answer_uses_llm_reply(fake: FakeSarvam):
     fake.on("/v1/chat/completions", chat_resp({"intent": "answer", "actions": [], "reply": reply}))
     fake.on("/text-to-speech", tts_ok())
     out = turn(transcript="మొబైల్ నంబర్ ఎందుకు?", language="auto", page=page())
-    assert out["intent"] == "answer"
+    assert out["intent"] == "question"
     assert out["actions"] == []
     assert out["reply_text"] == reply
     assert out["reply_source"] == "llm"
@@ -283,7 +193,7 @@ def test_answer_without_reply_uses_safe_phrase(fake: FakeSarvam):
     fake.on("/v1/chat/completions", chat_resp({"intent": "answer", "actions": []}))
     fake.on("/text-to-speech", tts_ok())
     out = turn(transcript="what documents do I need?", language="en-IN", page=page())
-    assert out["reply_text"] == "Sorry, I can only answer questions about this page."
+    assert out["reply_text"] == "I don't know from this page."
 
 
 def test_clarify(fake: FakeSarvam):

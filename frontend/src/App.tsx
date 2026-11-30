@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  assistTurn,
+  brainStep,
   getHealth,
   getSchema,
-  textTurn,
-  type AssistResponse,
+  sttStep,
+  ttsStep,
   type FormSchema,
   type Health,
   type HistoryItem,
-  type TurnResponse,
 } from "./api";
 import { extensionFor, recorderSupported, startRecording, type RecordSession } from "./audio/recorder";
 import { CpgramsForm, type FormValues } from "./components/CpgramsForm";
@@ -31,37 +30,13 @@ import {
 const now = () => new Date().toLocaleTimeString();
 const MIN_AUDIO_MS = 400;
 
-function fromTextTurn(t: TurnResponse, lang: string): DisplayTurn {
-  return {
-    transcript: t.transcript,
-    intent: t.intent,
-    engine: t.engine,
-    language: lang,
-    actions: t.actions,
-    rejected: t.rejected,
-    missing_required: t.missing_required,
-    reply: t.readback_text,
-    timings_ms: t.timings_ms,
-    notes: t.notes,
-  };
-}
+type Step = "" | "Listening…" | "Transcribing…" | "Understanding…" | "Speaking…";
 
-function fromAssist(a: AssistResponse): DisplayTurn {
-  return {
-    transcript: a.transcript,
-    intent: a.intent,
-    engine: a.engine,
-    language: a.detected_language ? `${a.reply_language} (heard ${a.detected_language})` : a.reply_language,
-    actions: a.actions,
-    rejected: a.rejected,
-    missing_required: a.missing_required,
-    reply: a.reply_text,
-    reply_source: a.reply_source,
-    timings_ms: a.timings_ms,
-    notes: [...a.notes, ...(a.tts_model ? [`voice: ${a.tts_model}`] : [])],
-    error: a.error,
-  };
-}
+const STT_FAILED: Record<string, string> = {
+  "te-IN": "క్షమించండి, మాట గుర్తింపు పని చేయలేదు. మళ్ళీ చెప్పండి లేదా టైప్ చేయండి.",
+  "hi-IN": "माफ़ कीजिए, आवाज़ समझने की सेवा नहीं चली। फिर से बोलिए या टाइप कीजिए।",
+  "en-IN": "Sorry, the speech service did not work. Please try again, or type instead.",
+};
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
@@ -71,8 +46,9 @@ export default function App() {
   const [values, setValues] = useState<FormValues>({ country: "India" });
   const [reviewed, setReviewed] = useState(false);
   const [announce, setAnnounce] = useState("");
-  const [interim, setInterim] = useState("");
+  const [transcript, setTranscript] = useState("");
   const [reply, setReply] = useState<{ text: string; lang: string } | null>(null);
+  const [step, setStep] = useState<Step>("");
   const [level, setLevel] = useState(0);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<LogEntry[]>([]);
@@ -117,7 +93,7 @@ export default function App() {
     });
   }, []);
 
-  /** Form values for Demo Mode's text-turn (captcha never leaves the page). */
+  /** Current values; the captcha never leaves the page. */
   const formState = useCallback((): Record<string, string> => {
     const { captcha: _captcha, ...rest } = valuesRef.current;
     void _captcha;
@@ -130,105 +106,150 @@ export default function App() {
     audioRef.current = null;
   }, []);
 
-  /** Speak a reply: Sarvam audio if we got it, else the browser voice. */
-  const speak = useCallback(
-    (text: string, speakLang: string, audioB64: string | null) => {
-      stopAudio();
-      if (audioB64) {
-        const a = new Audio(`data:audio/wav;base64,${audioB64}`);
-        audioRef.current = a;
-        a.play().catch(() => void speakBrowser(text, speakLang));
-      } else {
-        void speakBrowser(text, speakLang);
-      }
-    },
-    [stopAudio],
-  );
+  /** Play Sarvam audio; resolves when playback ends (or fails). */
+  const playWav = useCallback((b64: string) => {
+    return new Promise<boolean>((resolve) => {
+      const a = new Audio(`data:audio/wav;base64,${b64}`);
+      audioRef.current = a;
+      a.onended = () => resolve(true);
+      a.onpause = () => resolve(true); // stopped because a new turn started
+      a.onerror = () => resolve(false);
+      a.play().catch(() => resolve(false));
+    });
+  }, []);
 
-  /** Fill fields, log the turn, show/announce/speak the reply. */
-  const finishTurn = useCallback(
-    async (turn: DisplayTurn, speakLang: string, audioB64: string | null) => {
-      const t0 = performance.now();
-      const results = await applyActions(turn.actions, { order: schema?.fill_order, forbidden: ["captcha"] });
-      for (const r of results) {
-        // The engine can't un-check radios through events; reset state directly.
-        if (!r.ok && r.error === "radio clear needs caller") onFieldChange(r.field, "");
-      }
-      const fillErrors = results
-        .filter((r) => !r.ok && r.error !== "radio clear needs caller")
-        .map((r) => `${r.field}: ${r.error}`);
-      turn.timings_ms.fill = Math.round(performance.now() - t0);
-
-      if (turn.intent === "review") setReviewed(true);
-      addLog({ kind: "turn", text: `${turn.intent} turn`, turn, fillErrors });
-      setReply({ text: turn.reply, lang: speakLang });
-      setAnnounce(turn.reply);
-      historyRef.current = [...historyRef.current, { user: turn.transcript, reply: turn.reply }].slice(-3);
-      speak(turn.reply, speakLang, audioB64);
-    },
-    [schema, addLog, onFieldChange, speak],
-  );
-
-  /** Sarvam path: audio or typed text → /api/assist/turn. */
-  const runAssist = useCallback(
-    async (input: { audio?: { blob: Blob; filename: string }; transcript?: string }, langChoice: LangChoice) => {
+  /**
+   * One turn, step by step: [stt] → brain → fill + show reply → [tts] → play.
+   * Each step updates the screen as soon as it finishes.
+   */
+  const runTurn = useCallback(
+    async (input: { text?: string; audio?: { blob: Blob; filename: string } }, langChoice: LangChoice) => {
       if (!schema) return;
       setBusy(true);
+      const timings: Record<string, number> = {};
+      const models: Record<string, string> = {};
+      const notes: string[] = [];
+      let language: string = langChoice;
+      let text = input.text ?? "";
       try {
-        const res = await assistTurn({
-          ...input,
-          language: langChoice,
-          page: buildPageContext(schema),
+        // 1) Speech-to-text (Sarvam mode, recorded audio only)
+        if (input.audio) {
+          setStep("Transcribing…");
+          setTranscript("");
+          try {
+            const heard = await sttStep(input.audio.blob, input.audio.filename, langChoice, valuesRef.current.state);
+            text = heard.transcript;
+            timings.stt = heard.timings_ms.stt;
+            models.stt = heard.model;
+            if (langChoice === "auto" && heard.language !== "unknown") language = heard.language;
+          } catch (e) {
+            const sayLang = langChoice === "auto" ? "en-IN" : langChoice;
+            const msg = STT_FAILED[sayLang] ?? STT_FAILED["en-IN"]!;
+            addLog({ kind: "error", text: `Speech-to-text failed: ${(e as Error).message}` });
+            setReply({ text: msg, lang: sayLang });
+            void speakBrowser(msg, sayLang);
+            return;
+          }
+        }
+        setTranscript(text);
+        if (!text.trim()) {
+          addLog({ kind: "info", text: "Didn't catch anything — hold the button while you speak." });
+          return;
+        }
+
+        // 2) Brain: one call → intent + actions + reply
+        setStep("Understanding…");
+        const b = await brainStep({
+          transcript: text,
+          language,
+          page_context: buildPageContext(schema),
+          form_state: formState(),
           history: historyRef.current,
         });
-        if (res.error) addLog({ kind: "error", text: res.error });
-        await finishTurn(fromAssist(res), res.reply_language, res.reply_audio_b64);
+        timings.brain = b.timings_ms.brain;
+        models.brain = b.engine === "sarvam" ? b.model : `${b.model} (${b.engine})`;
+        notes.push(...b.notes);
+
+        // Fill at once (green flash), show the reply before any audio arrives.
+        const t0 = performance.now();
+        const results = await applyActions(b.actions, { order: schema.fill_order, forbidden: ["captcha"] });
+        for (const r of results) {
+          // The engine can't un-check radios through events; reset state directly.
+          if (!r.ok && r.error === "radio clear needs caller") onFieldChange(r.field, "");
+        }
+        const fillErrors = results
+          .filter((r) => !r.ok && r.error !== "radio clear needs caller")
+          .map((r) => `${r.field}: ${r.error}`);
+        timings.fill = Math.round(performance.now() - t0);
+        if (b.intent === "review") setReviewed(true);
+        setReply({ text: b.reply_text, lang: b.language });
+        setAnnounce(b.reply_text);
+        historyRef.current = [...historyRef.current, { user: text, reply: b.reply_text }].slice(-3);
+
+        // 3) Text-to-speech (Sarvam), else the browser voice
+        setStep("Speaking…");
+        let audio: string | null = null;
+        if (sarvam && b.reply_text) {
+          try {
+            const spoken = await ttsStep(b.reply_text, b.language);
+            audio = spoken.audio_b64;
+            timings.tts = spoken.timings_ms.tts;
+            models.tts = spoken.model;
+          } catch (e) {
+            notes.push(`TTS: ${(e as Error).message} — browser voice used`);
+          }
+        }
+        if (!audio) models.tts = "browser voice";
+        const turn: DisplayTurn = {
+          transcript: text,
+          intent: b.intent,
+          engine: b.engine,
+          language: language === b.language ? b.language : `${b.language} (asked ${language})`,
+          actions: b.actions,
+          rejected: b.rejected,
+          missing_required: b.missing_required,
+          reply: b.reply_text,
+          reply_source: b.reply_source,
+          timings_ms: timings,
+          models,
+          notes,
+        };
+        addLog({ kind: "turn", text: `${b.intent} turn`, turn, fillErrors });
+        setBusy(false); // the next turn may start while the reply plays
+        if (audio && (await playWav(audio))) return;
+        await speakBrowser(b.reply_text, b.language);
       } catch (e) {
         addLog({ kind: "error", text: (e as Error).message });
       } finally {
         setBusy(false);
+        setStep((s) => (s === "Listening…" ? s : ""));
       }
     },
-    [schema, addLog, finishTurn],
+    [schema, sarvam, formState, onFieldChange, addLog, playWav],
   );
 
-  /** Demo path: text → /api/voice/text-turn (rule parser, browser voice). */
-  const runDemoText = useCallback(
-    async (text: string, useLang: LangCode) => {
-      setBusy(true);
-      try {
-        const turn = await textTurn(text, useLang, formState());
-        await finishTurn(fromTextTurn(turn, useLang), useLang, null);
-      } catch (e) {
-        addLog({ kind: "error", text: (e as Error).message });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [formState, finishTurn, addLog],
-  );
-
-  /** Typed text / sample buttons / Review button. */
+  /** Typed text / sample buttons / Review button: start at the brain. */
   const runText = useCallback(
     async (text: string, sampleLang?: LangCode) => {
+      stopAudio();
       if (sarvam) {
         // Samples keep "Auto" so detection is exercised; otherwise use the picker.
-        await runAssist({ transcript: text }, sampleLang && lang !== "auto" ? sampleLang : lang);
+        await runTurn({ text }, sampleLang && lang !== "auto" ? sampleLang : lang);
         return;
       }
       const useLang: LangCode = sampleLang ?? (lang === "auto" ? "en-IN" : lang);
       if (sampleLang && sampleLang !== lang) setLang(sampleLang);
-      await runDemoText(text, useLang);
+      await runTurn({ text }, useLang);
     },
-    [sarvam, lang, runAssist, runDemoText],
+    [sarvam, lang, runTurn, stopAudio],
   );
 
   const onMicStart = useCallback(() => {
     stopAudio();
-    setInterim("");
+    setTranscript("");
     if (sarvam && canRecord) {
       recordRef.current = startRecording(setLevel);
-      setInterim("Recording…");
+      setStep("Listening…");
       setAnnounce("Listening…");
       return;
     }
@@ -240,7 +261,8 @@ export default function App() {
       return;
     }
     try {
-      listenRef.current = startListening(lang === "auto" ? "en-IN" : lang, setInterim);
+      listenRef.current = startListening(lang === "auto" ? "en-IN" : lang, setTranscript);
+      setStep("Listening…");
       setAnnounce("Listening…");
     } catch (e) {
       addLog({ kind: "error", text: (e as Error).message });
@@ -248,7 +270,7 @@ export default function App() {
   }, [sarvam, canRecord, sttSupported, lang, stopAudio, addLog]);
 
   const onMicStop = useCallback(async () => {
-    // Sarvam: send the recording.
+    // Sarvam: send the recording to /api/stt.
     const rec = recordRef.current;
     if (rec) {
       recordRef.current = null;
@@ -258,45 +280,36 @@ export default function App() {
         recording = await rec.stop();
       } catch (e) {
         addLog({ kind: "error", text: (e as Error).message });
-        setInterim("");
+        setStep("");
         return;
       }
       if (!recording || recording.durationMs < MIN_AUDIO_MS || recording.blob.size === 0) {
-        setInterim("");
+        setStep("");
         addLog({ kind: "info", text: "Too short — hold the button while you speak." });
         return;
       }
-      setInterim("Working…");
-      await runAssist(
+      await runTurn(
         { audio: { blob: recording.blob, filename: `speech.${extensionFor(recording.mimeType)}` } },
         lang,
       );
-      setInterim("");
       return;
     }
 
-    // Demo: browser speech recognition.
+    // Demo: Chrome speech recognition → brain (rules) → browser voice.
     const session = listenRef.current;
     listenRef.current = null;
     if (!session) return;
-    setBusy(true);
+    setStep("Transcribing…");
     let text = "";
     try {
       text = await session.stop();
     } catch (e) {
       addLog({ kind: "error", text: (e as Error).message });
-      setBusy(false);
+      setStep("");
       return;
     }
-    setBusy(false);
-    setInterim("");
-    if (!text) {
-      addLog({ kind: "info", text: "Didn't hear anything — hold the button while you speak." });
-      setAnnounce("");
-      return;
-    }
-    await runDemoText(text, lang === "auto" ? "en-IN" : lang);
-  }, [lang, runAssist, runDemoText, addLog]);
+    await runTurn({ text }, lang === "auto" ? "en-IN" : lang);
+  }, [lang, runTurn, addLog]);
 
   const onReview = useCallback(() => {
     void runText("review");
@@ -372,11 +385,17 @@ export default function App() {
                 This browser can't record audio. Use the type box in the debug panel.
               </p>
             )}
+            <p
+              className={`min-h-5 text-center text-sm font-semibold ${step ? "text-blue-900" : "text-transparent"}`}
+              aria-label="Current step"
+            >
+              {step || "·"}
+            </p>
             <div
               className="min-h-12 rounded border border-dashed border-slate-300 p-2 text-sm text-slate-800"
               aria-label="Live transcript"
             >
-              {interim || (busy ? "Working…" : <span className="text-slate-400">Live transcript appears here</span>)}
+              {transcript || <span className="text-slate-400">What you said appears here</span>}
             </div>
             {reply && (
               <div
