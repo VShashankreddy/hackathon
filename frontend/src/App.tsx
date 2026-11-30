@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  StepError,
   brainStep,
   getHealth,
   getSchema,
@@ -13,6 +14,7 @@ import { extensionFor, recorderSupported, startRecording, type RecordSession } f
 import { CpgramsForm, type FormValues } from "./components/CpgramsForm";
 import { DebugPanel, type DisplayTurn, type LogEntry } from "./components/DebugPanel";
 import { Instructions } from "./components/Instructions";
+import { KeyMissingDialog } from "./components/KeyMissingDialog";
 import { LanguagePicker } from "./components/LanguagePicker";
 import { MicButton } from "./components/MicButton";
 import { StatusBanner } from "./components/StatusBanner";
@@ -41,6 +43,7 @@ const STT_FAILED: Record<string, string> = {
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [keyDialog, setKeyDialog] = useState(false);
   const [schema, setSchema] = useState<FormSchema | null>(null);
   const [lang, setLang] = useState<LangChoice>("te-IN");
   const [values, setValues] = useState<FormValues>({ country: "India" });
@@ -73,6 +76,7 @@ export default function App() {
       .then((h) => {
         setHealth(h);
         if (h.sarvam_key_set) setLang("auto");
+        else setKeyDialog(true);
       })
       .catch((e: Error) => setHealthError(e.message));
     getSchema()
@@ -84,6 +88,15 @@ export default function App() {
       })
       .catch((e: Error) => addLog({ kind: "error", text: `Schema load failed: ${e.message}` }));
   }, [addLog]);
+
+  /** A 503 "sarvam_key_not_set" from /api/stt or /api/tts: show the dialog, fall back to Demo Mode. */
+  const handleKeyMissing = useCallback((e: unknown): boolean => {
+    if (!(e instanceof StepError && e.status === 503 && e.message === "sarvam_key_not_set")) return false;
+    setKeyDialog(true);
+    setHealth((h) => (h ? { ...h, sarvam_key_set: false } : h));
+    setLang((l) => (l === "auto" ? "te-IN" : l));
+    return true;
+  }, []);
 
   const onFieldChange = useCallback((id: string, value: string) => {
     setValues((v) => {
@@ -143,6 +156,10 @@ export default function App() {
             models.stt = heard.model;
             if (langChoice === "auto" && heard.language !== "unknown") language = heard.language;
           } catch (e) {
+            if (handleKeyMissing(e)) {
+              addLog({ kind: "info", text: "Sarvam key not set — switched to Demo Mode. Hold the mic again." });
+              return;
+            }
             const sayLang = langChoice === "auto" ? "en-IN" : langChoice;
             const msg = STT_FAILED[sayLang] ?? STT_FAILED["en-IN"]!;
             addLog({ kind: "error", text: `Speech-to-text failed: ${(e as Error).message}` });
@@ -196,6 +213,7 @@ export default function App() {
             timings.tts = spoken.timings_ms.tts;
             models.tts = spoken.model;
           } catch (e) {
+            handleKeyMissing(e);
             notes.push(`TTS: ${(e as Error).message} — browser voice used`);
           }
         }
@@ -225,7 +243,7 @@ export default function App() {
         setStep((s) => (s === "Listening…" ? s : ""));
       }
     },
-    [schema, sarvam, formState, onFieldChange, addLog, playWav],
+    [schema, sarvam, formState, onFieldChange, addLog, playWav, handleKeyMissing],
   );
 
   /** Typed text / sample buttons / Review button: start at the brain. */
@@ -344,6 +362,7 @@ export default function App() {
       </header>
 
       <StatusBanner health={health} error={healthError} />
+      <KeyMissingDialog open={keyDialog} onClose={() => setKeyDialog(false)} />
 
       <main className="mx-auto grid max-w-6xl gap-6 px-4 py-6 lg:grid-cols-[1fr_24rem]">
         <section aria-label="Registration form">

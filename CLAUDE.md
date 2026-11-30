@@ -12,7 +12,8 @@ Full brief: `docs/SPEC.md` (read it before big changes). Decisions log: `docs/DE
 - Frontend uses relative `/api/...` URLs only.
 - TalkFill never clicks final Submit and never fills/solves the CAPTCHA.
 - Every Sarvam step must fall back gracefully (rules parser / browser TTS); demo never dead-ends.
-- Prefer simple working code; commit after each milestone; log choices in DECISIONS.md.
+- Prefer simple working code; log choices in DECISIONS.md.
+- **Never run `git add`, `git commit` or `git push`** (this overrides the brief's "commit after each milestone"). The user does all git writes; leave changes in the working tree and suggest a commit message.
 
 **Milestones:**
 - M0 Setup — ✅ done

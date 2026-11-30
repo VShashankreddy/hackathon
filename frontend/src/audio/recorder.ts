@@ -1,8 +1,10 @@
 /**
- * Hold-to-speak recorder (Sarvam mode): MediaRecorder → one audio Blob.
- * WebM/Opus where supported (Chrome/Firefox), MP4/AAC on Safari — Sarvam STT
- * accepts both. Also reports a 0..1 input level for the mic button glow.
+ * Hold-to-speak recorder (Sarvam mode): MediaRecorder → one audio Blob, converted
+ * to 16 kHz mono WAV before upload (Sarvam STT rejects "audio/webm;codecs=opus").
+ * Also reports a 0..1 input level for the mic button glow.
  */
+
+import { toWav16k } from "./wav";
 
 export interface Recording {
   blob: Blob;
@@ -31,6 +33,7 @@ function pickMime(): string {
 }
 
 export function extensionFor(mime: string): string {
+  if (mime.includes("wav")) return "wav";
   if (mime.includes("mp4")) return "m4a";
   if (mime.includes("ogg")) return "ogg";
   return "webm";
@@ -117,8 +120,14 @@ export function startRecording(onLevel?: (level: number) => void): RecordSession
       rec.stop();
       await done;
       cleanup();
-      const mimeType = rec.mimeType || "audio/webm";
-      return { blob: new Blob(chunks, { type: mimeType }), mimeType, durationMs: performance.now() - startedAt };
+      const durationMs = performance.now() - startedAt;
+      const raw = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+      try {
+        // Sarvam STT rejects WebM/Opus; send 16 kHz mono WAV instead.
+        return { blob: await toWav16k(raw), mimeType: "audio/wav", durationMs };
+      } catch {
+        return { blob: raw, mimeType: raw.type, durationMs };
+      }
     },
     cancel() {
       cancelled = true;

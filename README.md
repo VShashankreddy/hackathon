@@ -25,7 +25,9 @@ cd hackathon
 docker compose up --build
 ```
 
-Open **http://localhost:5173**.
+Open **http://localhost:5173**. Without a key a "Sarvam API key not set" dialog explains Demo Mode — click **Continue in Demo Mode**.
+
+Stop: `Ctrl+C` (or `docker compose down` if you started with `-d`). Rebuild after pulling changes: `docker compose up --build`.
 
 You should see:
 
