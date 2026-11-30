@@ -11,6 +11,10 @@ interface Props {
   canSubmit: boolean;
   onSubmit: () => void;
   onReview: () => void;
+  /** Clear every field (demo takes). */
+  onReset: () => void;
+  /** Changes on reset so the captcha image redraws with a new code. */
+  resetKey?: number;
 }
 
 const inputCls =
@@ -21,7 +25,7 @@ const inputCls =
  * stable id/name attributes so fillEngine (and later a Chrome extension) can
  * drive it through the DOM exactly like the real portal.
  */
-export function CpgramsForm({ schema, values, onChange, canSubmit, onSubmit, onReview }: Props) {
+export function CpgramsForm({ schema, values, onChange, canSubmit, onSubmit, onReview, onReset, resetKey }: Props) {
   const [districts, setDistricts] = useState<string[]>([]);
   const [loadingDistricts, setLoadingDistricts] = useState(false);
   const state = values.state ?? "";
@@ -118,7 +122,7 @@ export function CpgramsForm({ schema, values, onChange, canSubmit, onSubmit, onR
       case "captcha":
         return (
           <div className="flex flex-wrap items-center gap-3">
-            <CaptchaImage />
+            <CaptchaImage key={resetKey} />
             <input
               {...common}
               type="text"
@@ -199,6 +203,13 @@ export function CpgramsForm({ schema, values, onChange, canSubmit, onSubmit, onR
           className="rounded-sm bg-blue-900 px-5 py-1.5 font-semibold text-white hover:bg-blue-800 focus-visible:ring-4 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:bg-slate-400"
         >
           Submit
+        </button>
+        <button
+          type="button"
+          onClick={onReset}
+          className="rounded-sm border border-slate-400 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100 focus-visible:ring-4 focus-visible:ring-blue-400"
+        >
+          Reset form
         </button>
         <span className="text-xs text-slate-600">
           * required · Submit unlocks after Review + security code

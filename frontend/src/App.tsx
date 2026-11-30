@@ -44,6 +44,7 @@ export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [keyDialog, setKeyDialog] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
   const [schema, setSchema] = useState<FormSchema | null>(null);
   const [lang, setLang] = useState<LangChoice>("te-IN");
   const [values, setValues] = useState<FormValues>({ country: "India" });
@@ -329,6 +330,22 @@ export default function App() {
     await runTurn({ text }, lang === "auto" ? "en-IN" : lang);
   }, [lang, runTurn, addLog]);
 
+  /** Clear the form and the conversation between demo takes (debug log is kept). */
+  const resetForm = useCallback(() => {
+    stopAudio();
+    const defaults: FormValues = {};
+    for (const f of schema?.fields ?? []) if (f.default) defaults[f.id] = f.default;
+    setValues(defaults);
+    setReviewed(false);
+    setTranscript("");
+    setReply(null);
+    setStep("");
+    historyRef.current = [];
+    setResetKey((k) => k + 1);
+    setAnnounce("Form reset");
+    addLog({ kind: "info", text: "Form reset." });
+  }, [schema, stopAudio, addLog]);
+
   const onReview = useCallback(() => {
     void runText("review");
   }, [runText]);
@@ -373,6 +390,8 @@ export default function App() {
               onChange={onFieldChange}
               canSubmit={canSubmit}
               onReview={onReview}
+              onReset={resetForm}
+              resetKey={resetKey}
               onSubmit={() =>
                 window.alert(
                   "Prototype: in the real portal the citizen submits here. TalkFill never submits for you.",
