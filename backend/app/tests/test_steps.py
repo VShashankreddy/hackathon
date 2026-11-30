@@ -82,6 +82,25 @@ def test_stt_ok_auto_detect(fake: FakeSarvam):
     assert fake.calls[0].headers["api-subscription-key"] == FAKE_KEY
 
 
+def test_stt_strips_mime_parameters(fake: FakeSarvam):
+    fake.on(
+        "/speech-to-text", httpx.Response(200, json={"transcript": "x", "language_code": "hi-IN"})
+    )
+    files = {"audio": ("speech.webm", b"fake", "audio/webm;codecs=opus")}
+    assert client.post("/api/stt", files=files).status_code == 200
+    raw = fake.calls[0].content.decode("utf-8", "ignore")
+    assert "Content-Type: audio/webm\r\n" in raw and "codecs" not in raw
+
+
+def test_stt_wav_upload_passes_through(fake: FakeSarvam):
+    fake.on(
+        "/speech-to-text", httpx.Response(200, json={"transcript": "x", "language_code": "hi-IN"})
+    )
+    files = {"audio": ("speech.wav", b"RIFF....WAVE", "audio/wav")}
+    assert client.post("/api/stt", files=files).status_code == 200
+    assert "Content-Type: audio/wav" in fake.calls[0].content.decode("utf-8", "ignore")
+
+
 def test_stt_language_hint_is_sent(fake: FakeSarvam):
     fake.on(
         "/speech-to-text", httpx.Response(200, json={"transcript": "x", "language_code": "hi-IN"})

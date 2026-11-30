@@ -30,11 +30,13 @@ async def transcribe(
     }
     if keyterms:
         data["keyterms"] = json.dumps(keyterms[:50], ensure_ascii=False)
+    # Sarvam rejects MIME parameters ("audio/webm;codecs=opus" → 400); send the bare type.
+    bare_type = (content_type or "application/octet-stream").split(";", 1)[0].strip().lower()
     j = await post(
         "STT",
         "/speech-to-text",
         timeout=STT_TIMEOUT,
-        files={"file": (filename, audio, content_type)},
+        files={"file": (filename, audio, bare_type)},
         data=data,
     )
     transcript = str(j.get("transcript") or "").strip()
