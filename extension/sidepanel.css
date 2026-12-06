@@ -33,6 +33,7 @@ header h1 {
   margin: 4px 0 12px;
   color: var(--muted);
   font-size: 0.82rem;
+  line-height: 1.4;
 }
 
 .card {
@@ -66,10 +67,8 @@ textarea {
   background: #fff;
 }
 
-.row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+#btnMicPerm,
+#btnSend {
   margin-top: 8px;
 }
 
@@ -90,17 +89,24 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.mic {
+.primary {
   margin-top: 10px;
   background: var(--accent);
   color: #fff;
   border-color: var(--accent);
+  font-weight: 600;
+  padding: 12px 10px;
+}
+
+.mic {
+  margin-top: 10px;
   font-weight: 600;
   padding: 14px;
 }
 
 .mic.listening {
   background: var(--err);
+  color: #fff;
   border-color: var(--err);
 }
 
@@ -129,6 +135,17 @@ button:disabled {
   margin-top: 4px;
 }
 
+.status {
+  font-size: 0.8rem;
+  margin-top: 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#backendStatus {
+  word-break: break-word;
+}
+
 .ok {
   color: var(--ok);
 }
@@ -137,6 +154,55 @@ button:disabled {
 }
 .err {
   color: var(--err);
+}
+
+.thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thread:empty {
+  display: none;
+}
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.bubble {
+  margin: 0;
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bubble.user {
+  background: #e7eef8;
+}
+
+.bubble.reply {
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.who {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 2px;
 }
 
 footer {

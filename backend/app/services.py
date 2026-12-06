@@ -18,7 +18,9 @@ from app.forms import cpgrams
 from app.parse import brain as brain_llm
 from app.parse import rule_parser
 from app.parse.llm_mapper import ExtractError
-from app.parse.validate import apply, missing_required, validate_actions
+from app.parse.screen import as_bool, normalize_type
+from app.parse.screen import read as read_screen
+from app.parse.validate import apply, missing_required, validate_actions, validate_page_actions
 from app.pipeline import looks_like_question
 from app.sarvam import stt as sarvam_stt
 from app.sarvam import tts as sarvam_tts
@@ -86,6 +88,7 @@ def clean_page(page: dict[str, Any] | None) -> dict[str, Any]:
                 "format": f.get("format"),
                 "options": [str(o) for o in (f.get("options") or [])][:200],
                 "value": "" if f.get("value") is None else str(f.get("value")),
+                "notes": str(f.get("notes") or "")[:300],
             }
         )
     return {
@@ -99,13 +102,107 @@ def clean_page(page: dict[str, Any] | None) -> dict[str, Any]:
 def clean_form_state(form_state: dict[str, Any] | None, page: dict[str, Any]) -> dict[str, str]:
     """Current values: explicit form_state wins, else the page's field values.
 
-    Only fields TalkFill may fill are kept (no captcha / OTP / password).
+    Keys come from this page's fields. With no fields, keep the CPGRAMS allow-list.
+    Captcha / OTP / password / Aadhaar never pass.
     """
     state = {f["key"]: f["value"] for f in page["fields"] if f["value"]}
     for k, v in (form_state or {}).items():
         if v is not None and str(v) != "":
             state[str(k)] = str(v)
-    return {k: v for k, v in state.items() if k in cpgrams.FILLABLE_FIELD_IDS}
+    page_keys = {f["key"] for f in page["fields"]}
+    allowed = page_keys if page_keys else set(cpgrams.FILLABLE_FIELD_IDS)
+    return {k: v for k, v in state.items() if k in allowed and not is_sensitive(k)}
+
+
+def _dom_fields(dom: dict[str, Any] | None) -> list[dict[str, Any]]:
+    raw = (dom or {}).get("fields") or []
+    if not isinstance(raw, list):
+        return []
+    return [f for f in raw if isinstance(f, dict) and str(f.get("key") or "").strip()]
+
+
+def _overlay_field(base: dict[str, Any], seen: dict[str, Any] | None) -> dict[str, Any]:
+    """DOM field, with vision's label/type/required/options/value/notes laid on top."""
+    seen = seen or {}
+    key = str(seen.get("key") or base.get("key") or "").strip()
+    label = str(seen["label"]) if seen.get("label") else str(base.get("label") or key)
+    if seen.get("type"):
+        ftype = normalize_type(seen["type"])
+    else:
+        ftype = str(base.get("type") or "text")
+    if "required" in seen:
+        required = as_bool(seen["required"])
+    else:
+        required = bool(base.get("required"))
+    seen_opts = seen.get("options") if isinstance(seen.get("options"), list) else None
+    options = seen_opts if seen_opts else list(base.get("options") or [])
+    if "value" in seen and seen.get("value") not in (None, ""):
+        value = seen["value"]
+    else:
+        value = base.get("value")
+    notes = str(seen["notes"]) if seen.get("notes") else str(base.get("notes") or "")
+    out: dict[str, Any] = {
+        "key": key,
+        "label": label,
+        "type": ftype,
+        "required": required,
+        "options": options,
+        "value": value,
+        "notes": notes,
+    }
+    fmt = seen.get("format", base.get("format"))
+    if fmt:
+        out["format"] = fmt
+    return out
+
+
+def _merge_screen(
+    dom: dict[str, Any] | None,
+    vision: dict[str, Any],
+    url: str,
+    title: str,
+) -> dict[str, Any]:
+    """DOM fields win as the key set. Vision text wins when it is non-empty."""
+    dom = dom or {}
+    dom_fields = _dom_fields(dom)
+    vis_by_key: dict[str, dict[str, Any]] = {}
+    for f in vision.get("fields") or []:
+        if isinstance(f, dict) and str(f.get("key") or "").strip():
+            vis_by_key[str(f["key"]).strip()] = f
+    if dom_fields:
+        fields = [_overlay_field(d, vis_by_key.get(str(d["key"]).strip())) for d in dom_fields]
+    else:
+        fields = [_overlay_field({}, f) for f in vis_by_key.values()]
+    vtext = str(vision.get("text") or "").strip()
+    dtext = dom.get("text")
+    text = vtext if vtext else ("" if dtext is None else str(dtext))
+    return {"url": url, "title": title, "text": text, "fields": fields}
+
+
+async def screen_read(
+    image: bytes,
+    *,
+    content_type: str,
+    url: str = "",
+    title: str = "",
+    dom: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Screenshot + DOM inventory → page_context for /api/brain.
+
+    Raises KeyMissing, SarvamError, or ExtractError. The image and the API key
+    are not logged.
+    """
+    _require_key()
+    t = time.perf_counter()
+    parsed, notes = await read_screen(image, content_type, dom)
+    page = clean_page(_merge_screen(dom, parsed, url, title))
+    return {
+        "page_context": page,
+        "engine": "sarvam",
+        "model": get_settings().sarvam_vision_model,
+        "timings_ms": {"vision": _ms(t)},
+        "notes": notes,
+    }
 
 
 # ------------------------------------------------------------------ language
@@ -262,16 +359,29 @@ async def brain(
             raw_intent = "question"
 
     # --- validate (the LLM is never trusted on format; sensitive fields never filled)
-    allowed = {f["key"] for f in page["fields"]} or set(cpgrams.FILLABLE_FIELD_IDS)
-    proposed = [
-        p
-        for p in proposed
-        if p.get("field") == "captcha"
-        or (p.get("field") in allowed and not is_sensitive(str(p.get("field"))))
-    ]
-    res = validate_actions(proposed, state)
+    if page["fields"]:
+        res = validate_page_actions(proposed, state, page["fields"])
+    else:
+        allowed = set(cpgrams.FILLABLE_FIELD_IDS)
+        proposed = [
+            p
+            for p in proposed
+            if p.get("field") == "captcha"
+            or (p.get("field") in allowed and not is_sensitive(str(p.get("field"))))
+        ]
+        res = validate_actions(proposed, state)
     after = apply(state, res.actions)
-    missing = missing_required(after)
+    page_keys = {f["key"] for f in page["fields"]}
+    if page_keys <= set(cpgrams.FIELD_IDS):
+        missing = missing_required(after)
+    else:
+        missing = [
+            f["key"]
+            for f in page["fields"]
+            if f.get("required")
+            and not is_sensitive(f["key"], str(f.get("label") or ""), str(f.get("type") or ""))
+            and not str(after.get(f["key"], "")).strip()
+        ]
     intent = _normalize_intent(raw_intent, res.actions, res.rejected, state)
 
     # --- reply text: templates for form intents, LLM only for question / clarify

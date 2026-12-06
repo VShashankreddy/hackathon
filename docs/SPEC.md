@@ -1,5 +1,7 @@
 # TalkFill — Round 2 build brief for Claude Code
 
+**Current status (7 Dec 2026).** This file is the original Round 2 brief. The product now also has a vision-backed Chrome extension that reads any http(s) form (`POST /api/vision`, gemma4). For what runs today, read the root `README.md` and `CLAUDE.md`. The sections below are the historical brief.
+
 You are building the first working draft of **TalkFill** for the Scaler × Wispr "India Runs on Voice" hackathon (Round 2). Read this whole file before writing any code. Work in the current directory (`hackathon/`).
 
 ## 0. Ground rules (read first, follow always)

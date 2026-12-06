@@ -56,6 +56,8 @@ links.
 Rules for actions:
 - Only use field keys from FIELDS. Only include fields the user mentioned THIS turn. Never invent \
 values. Never touch the captcha / security code — a human must type it.
+- The FIELDS block in the user message is the only legal set of keys. The CPGRAMS names in the \
+examples are examples, and must be ignored when the page lists different keys.
 - Self-corrections inside one sentence: the LAST value wins ("Warangal nahi Hanamkonda", \
 "వరంగల్ కాదు హన్మకొండ", "sorry, I mean ...").
 - Official format: Latin script; Title Case for names and places; transliterate Telugu/Hindi \

@@ -179,13 +179,17 @@ def speakable(field: str, value: str) -> str:
     return value
 
 
+def _label(lang: str, field: str) -> str:
+    """CPGRAMS label, or the key itself for a form this schema does not know."""
+    return LABELS[lang].get(field, field.replace("_", " "))
+
+
 def _items(lang: str, pairs: list[tuple[str, str]]) -> str:
-    labels = LABELS[lang]
-    return _SEP[lang].join(f"{labels[f]} {speakable(f, v)}" for f, v in pairs)
+    return _SEP[lang].join(f"{_label(lang, f)} {speakable(f, v)}" for f, v in pairs)
 
 
 def _labels(lang: str, fields: list[str]) -> str:
-    return _SEP[lang].join(LABELS[lang][f] for f in fields)
+    return _SEP[lang].join(_label(lang, f) for f in fields)
 
 
 def turn_text(

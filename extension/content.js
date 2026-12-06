@@ -1,62 +1,63 @@
 /**
- * Content script on pgportal.gov.in — inspect + apply fills. Never clicks Submit.
+ * Content script: read any page form and apply TalkFill fills.
+ * Expects pageReader.js (TalkFillPage) and fillAny.js (TalkFillFill) first.
+ * Never clicks Submit. Never adds a default country. Never fills captcha.
  */
 (function () {
-  const M = self.TalkFillMapping;
-  const L = self.TalkFillLive;
+  if (self.__TALKFILL_CONTENT__) return;
+  self.__TALKFILL_CONTENT__ = true;
+
+  function fail(sendResponse, e) {
+    sendResponse({ ok: false, error: String(e) });
+  }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.type) return;
 
     if (msg.type === "TALKFILL_PING") {
-      sendResponse({ ok: true, url: location.href });
-      return;
-    }
-
-    if (msg.type === "TALKFILL_INSPECT") {
       try {
-        sendResponse({ ok: true, ...L.inspectPage(M) });
+        sendResponse({ ok: true, url: location.href });
       } catch (e) {
-        sendResponse({ ok: false, error: String(e) });
+        fail(sendResponse, e);
       }
       return;
     }
 
-    if (msg.type === "TALKFILL_GET_STATE") {
+    if (msg.type === "TALKFILL_READ_PAGE") {
       try {
-        sendResponse({ ok: true, form_state: L.readLiveFormState(M) });
+        sendResponse({ ok: true, ...self.TalkFillPage.readPage() });
       } catch (e) {
-        sendResponse({ ok: false, error: String(e) });
+        fail(sendResponse, e);
+      }
+      return;
+    }
+
+    // Old side-panel button. Same body as a page read, plus a count.
+    if (msg.type === "TALKFILL_INSPECT") {
+      try {
+        const page = self.TalkFillPage.readPage();
+        const fields = Array.isArray(page.fields) ? page.fields : [];
+        sendResponse({ ok: true, ...page, field_count: fields.length });
+      } catch (e) {
+        fail(sendResponse, e);
       }
       return;
     }
 
     if (msg.type === "TALKFILL_APPLY") {
       const actions = Array.isArray(msg.actions) ? msg.actions : [];
-      // Live CPGRAMS defaults Country to India; utterances often omit it.
-      const hasCountry = actions.some((a) => a.field === "country");
-      const withDefaults = hasCountry
-        ? actions
-        : [{ field: "country", op: "set", value: "India" }, ...actions];
-      const liveActions = withDefaults
-        .map((a) => M.toLiveAction(a))
-        .filter(Boolean);
-      // Preserve schema order from mapping FILL_ORDER.
-      liveActions.sort((a, b) => {
-        const ia = M.FILL_ORDER.indexOf(a.logical);
-        const ib = M.FILL_ORDER.indexOf(b.logical);
-        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      });
-      L.applyLiveActions(liveActions, { optionTimeoutMs: msg.timeoutMs || 4000 })
-        .then((results) => {
+      const optionTimeoutMs = msg.optionTimeoutMs || msg.timeoutMs || 4000;
+      Promise.resolve()
+        .then(() => self.TalkFillFill.applyActions(actions, { optionTimeoutMs }))
+        .then((out) => {
           sendResponse({
             ok: true,
-            results,
-            form_state: L.readLiveFormState(M),
+            results: out.results,
+            form_state: out.form_state,
           });
         })
-        .catch((e) => sendResponse({ ok: false, error: String(e) }));
-      return true; // async
+        .catch((e) => fail(sendResponse, e));
+      return true;
     }
   });
 })();

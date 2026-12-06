@@ -52,12 +52,14 @@ Short record of choices made without asking, so they can be revisited.
 | 43 | R2 | Error shapes: no key → 503 `{"error":"sarvam_key_not_set"}`; Sarvam failure → 502 `{"error": "<readable reason>", "step"}`. Brain never 503s. Frontend: STT failure → spoken "try again or type"; TTS failure/503 → browser voice. | Matches the brief; demo never dead-ends. |
 | 44 | R2 | `form_state` sent to `/api/brain` overrides page field values, and the prompt shows those merged values (a test caught the prompt showing stale page values). captcha/OTP/password/Aadhaar keys are stripped from page_context and form_state and never returned. | Corrections need the real current values. |
 | 45 | R2 | Extension: `/api/brain` + `/api/tts` wired; mic still Chrome speech recognition. `/api/stt` in the side panel deferred (needs MediaRecorder + live-portal test). | Within the 45-min budget without shipping untested audio code. |
+| 46 | R2 | `POST /api/vision` sends a screenshot to gemma4 as a base64 data URI (no `reasoning_effort`) and returns a cleaned `page_context`. `/api/brain` fills any form via `validate_page_actions`; CPGRAMS ids still go through `validate_actions`. Read-back uses the field key when there is no CPGRAMS label. | The vision model was unused, and the brain could only fill the CPGRAMS schema. |
+| 47 | R2 | Extension reads any http(s) form: **Read screen** screenshots the tab and injects `pageReader.js`, `fillAny.js`, `content.js` on demand (`<all_urls>` plus localhost:8000). Later turns reuse that screen read. Select2 is written in the page world from the service worker. No captcha, password, OTP, Aadhaar, or Submit. No key → 503, DOM field list only. | Static content scripts and a CPGRAMS-only map could not cover other .gov.in forms. |
 
 ---
 
 ## What to validate
 
-Checklist for developers, friends doing a clean clone, and pre-submission. Mirror of the README “Validation checklist,” with expected results.
+Checklist for developers, friends doing a clean clone, and pre-submission. The steps below are the Round 2 grading gate. Today's extension and vision behavior are in the root README.
 
 ### 1. Zero-key Docker (grading hard gate)
 
