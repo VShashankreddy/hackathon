@@ -1,14 +1,10 @@
 {
   "manifest_version": 3,
   "name": "TalkFill",
-  "version": "0.2.0",
-  "description": "Reads this screen, answers from what is visible, and fills the form. Captcha and Submit stay with you.",
-  "permissions": ["sidePanel", "storage", "scripting", "activeTab", "tabs"],
-  "host_permissions": [
-    "http://localhost:8000/*",
-    "http://127.0.0.1:8000/*",
-    "<all_urls>"
-  ],
+  "version": "0.3.0",
+  "description": "Speak any Indian language to fill the form on this page. Captcha and Submit stay with you.",
+  "permissions": ["sidePanel", "storage", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },
@@ -23,15 +19,21 @@
       "128": "icons/icon128.png"
     }
   },
+  "commands": {
+    "_execute_action": {
+      "description": "Open TalkFill"
+    },
+    "toggle-recording": {
+      "suggested_key": {
+        "default": "Alt+Shift+T",
+        "mac": "Alt+Shift+T"
+      },
+      "description": "Start / stop TalkFill recording"
+    }
+  },
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["permission.html", "permission.js"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+  }
 }

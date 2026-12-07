@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TalkFill test form</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; }
+      .form-group { margin: 10px 0; }
+      label { display: block; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>Citizen registration (test form)</h1>
+    <p class="help-block">Fields marked * are mandatory. There is no fee for registration.</p>
+    <form id="f" onsubmit="window.__submitted = true; return false;">
+      <div class="form-group">
+        <label for="fullName">Full name *</label>
+        <input id="fullName" name="fullName" required />
+      </div>
+      <div class="form-group">
+        <span>Gender *</span>
+        <label><input type="radio" name="gender" value="M" /> Male</label>
+        <label><input type="radio" name="gender" value="F" /> Female</label>
+        <label><input type="radio" name="gender" value="O" /> Transgender</label>
+      </div>
+      <div class="form-group">
+        <label for="state">State *</label>
+        <select id="state" name="state" required>
+          <option value="">-- Select State --</option>
+          <option value="AP">Andhra Pradesh</option>
+          <option value="TG">Telangana</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="district">District *</label>
+        <select id="district" name="district" required>
+          <option value="">-- Select a state first --</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="pinCode">Pin Code *</label>
+        <input id="pinCode" name="pinCode" required maxlength="6" />
+      </div>
+      <div class="form-group">
+        <label for="mobile">Mobile number *</label>
+        <input id="mobile" name="mobile" required />
+      </div>
+      <div class="form-group">
+        <label for="street">Footpath / Street</label>
+        <input id="street" name="street" />
+      </div>
+      <div class="form-group">
+        <label for="lockedField">Locked code</label>
+        <!-- The page refuses writes: any value is reset (tests "not_applied"). -->
+        <input id="lockedField" name="lockedField" />
+      </div>
+      <div class="form-group">
+        <label><input type="checkbox" name="agree" /> I agree to the terms</label>
+      </div>
+      <div class="form-group">
+        <label for="txtMobileOtp">Enter OTP</label>
+        <input id="txtMobileOtp" name="txtMobileOtp" />
+      </div>
+      <div class="form-group">
+        <label for="atmPin">PIN</label>
+        <input id="atmPin" name="atmPin" />
+      </div>
+      <div class="form-group">
+        <label for="aadhaarNo">Aadhaar number</label>
+        <input id="aadhaarNo" name="aadhaarNo" />
+      </div>
+      <div class="form-group">
+        <label for="pwd">Password</label>
+        <input id="pwd" name="pwd" type="password" />
+      </div>
+      <div class="form-group">
+        <label for="captchaInput">Security Code</label>
+        <img class="captcha-img" alt="Captcha" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" />
+        <input id="captchaInput" name="captchaInput" />
+      </div>
+      <button type="submit" id="submitBtn">Submit</button>
+    </form>
+    <script>
+      const DISTRICTS = {
+        AP: ["Guntur", "Krishna", "Visakhapatnam"],
+        TG: ["Hanumakonda", "Warangal", "Hyderabad"],
+      };
+      document.getElementById("state").addEventListener("change", (e) => {
+        const d = document.getElementById("district");
+        d.innerHTML = '<option value="">-- Loading --</option>';
+        // Options arrive later, like an AJAX call.
+        setTimeout(() => {
+          d.innerHTML = '<option value="">-- Select District --</option>' +
+            (DISTRICTS[e.target.value] || []).map((x) => `<option value="${x}">${x}</option>`).join("");
+        }, 300);
+      });
+      document.getElementById("lockedField").addEventListener("change", (e) => {
+        e.target.value = "";
+      });
+    </script>
+  </body>
+</html>

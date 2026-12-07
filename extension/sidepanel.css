@@ -215,3 +215,100 @@ h2 {
   margin: 0 0 8px;
   font-size: 0.9rem;
 }
+
+/* v2 additions */
+.caption {
+  margin: 4px 0 0;
+  min-height: 1em;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.caption:empty {
+  display: none;
+}
+
+.banner {
+  margin-top: 8px;
+  font-size: 0.75rem;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fff6e5;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.row.head {
+  margin-top: 0;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.row.head h2 {
+  margin: 0;
+}
+
+button.small {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+}
+
+input[type="url"] {
+  width: 100%;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+label.check {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  font-weight: 400;
+}
+
+label.check input {
+  margin-top: 2px;
+}
+
+#btnSaveSettings {
+  margin-top: 8px;
+}
+
+details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.mic.speaking {
+  border-color: var(--accent);
+}
+
+.level {
+  height: 4px;
+  margin-top: 6px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.level span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--ok);
+  transition: width 80ms linear;
+}
+
+.lang-tag {
+  font-size: 0.68rem;
+  color: var(--muted);
+  font-weight: 400;
+}

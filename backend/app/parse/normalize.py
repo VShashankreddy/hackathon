@@ -91,7 +91,23 @@ _CANDRABINDU = 0x01
 _NUKTA = 0x3C  # Devanagari only: ज़ → z, फ़ → f
 _NUKTA_MAP = {"j": "z", "ph": "f", "k": "q", "d": "r"}
 _DIGIT0 = 0x66
-_BLOCKS = {0x0900: "deva", 0x0C00: "telu"}
+# Every Indic block uses the same layout (ISCII order), so one offset table covers
+# all the scripts Sarvam STT can return.
+_BLOCKS = {
+    0x0900: "deva",  # Hindi, Marathi
+    0x0980: "beng",  # Bengali
+    0x0A00: "guru",  # Punjabi
+    0x0A80: "gujr",  # Gujarati
+    0x0B00: "orya",  # Odia
+    0x0B80: "taml",  # Tamil
+    0x0C00: "telu",  # Telugu
+    0x0C80: "knda",  # Kannada
+    0x0D00: "mlym",  # Malayalam
+}
+# Scripts that pronounce the final inherent vowel (రవి, ರವಿ keep it; रमेश drops it).
+_KEEP_FINAL_A = {"telu", "knda", "mlym", "taml"}
+# Malayalam chillu letters: a final consonant with no vowel (കുമാർ → kumar).
+_CHILLU = {"\u0d7a": "n", "\u0d7b": "n", "\u0d7c": "r", "\u0d7d": "l", "\u0d7e": "l", "\u0d7f": "k"}
 
 
 def _block(ch: str) -> tuple[str, int] | None:
@@ -113,6 +129,13 @@ def _translit_word(word: str) -> str:
     i = 0
     while i < len(word):
         ch = word[i]
+        if ch in _CHILLU:
+            if pending_a:
+                out.append("a")
+            out.append(_CHILLU[ch])
+            pending_a = False
+            i += 1
+            continue
         b = _block(ch)
         if not b:
             if pending_a:
@@ -158,7 +181,7 @@ def _translit_word(word: str) -> str:
             out.append(str(off - _DIGIT0))
         i += 1
     # Hindi drops the final inherent schwa (रमेश → ramesh); Telugu keeps it.
-    if pending_a and script == "telu":
+    if pending_a and script in _KEEP_FINAL_A:
         out.append("a")
     return "".join(out)
 
@@ -257,7 +280,10 @@ _REPEAT = {
     "ट्रिपल": 3,
     "ట్రిపుల్": 3,
 }
-_INDIC_DIGITS = str.maketrans("०१२३४५६७८९౦౧౨౩౪౫౬౭౮౯", "01234567890123456789")
+_INDIC_DIGITS = str.maketrans(
+    "".join(chr(base + 0x66 + d) for base in _BLOCKS for d in range(10)),
+    "0123456789" * len(_BLOCKS),
+)
 
 
 def spoken_digits(text: str) -> str:

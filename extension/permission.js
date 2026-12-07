@@ -3,8 +3,13 @@ document.getElementById("ask").addEventListener("click", async () => {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     stream.getTracks().forEach((t) => t.stop());
-    out.textContent = "Microphone allowed. You can close this tab and use Hold to speak.";
+    out.textContent = "Microphone allowed. Returning you to the TalkFill panel…";
+    // The panel notices the grant by itself; this tab is no longer needed.
+    setTimeout(() => window.close(), 1200);
   } catch (e) {
-    out.textContent = `Failed: ${e.message}`;
+    out.textContent =
+      e && e.name === "NotAllowedError"
+        ? "Blocked. Open chrome://settings/content/microphone, allow TalkFill, then try again."
+        : `Failed: ${e.message}`;
   }
 });

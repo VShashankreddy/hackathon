@@ -9,9 +9,9 @@ Two surfaces share one FastAPI backend:
 | Surface | How to open | What it does |
 |---|---|---|
 | Docker web app (CPGRAMS **replica**) | `http://localhost:5173` | Registration form that runs with zero keys |
-| Chrome **side panel** | Load `extension/` unpacked | Reads any `http` or `https` form you have open |
+| Chrome **side panel** | Load `extension/` unpacked | Fills any `http` or `https` form you have open, by voice |
 
-On the extension, **Read screen** screenshots the visible tab and inventories the form (labels, values, options, and visible help or FAQ text, including fields below the fold). That goes to `POST /api/vision` (`gemma4`). Later turns stay on that screen read until you click **Read screen** again: the brain answers from it or returns fill actions. The panel writes text, radios, checkboxes, and selects. Select2 is written in the page world by the service worker, because content scripts cannot see the page's jQuery and many `.gov.in` sites block inline scripts.
+The extension runs the same pipeline as the replica: hold to speak → `POST /api/stt` (Sarvam detects the language — any of 11) → `POST /api/brain` → fill → `POST /api/tts` (Bulbul) in the same language. It reads the open page by itself (labels, values, options, visible help text, fields below the fold) on open, on tab switch, on navigation and when the page changes; there is no Read screen step. Every write is checked; if a field could not be set, `POST /api/readback` makes sure the spoken reply says so. Screenshot vision (`gemma4`) is an optional setting, off by default. Select2 is written in the page world by the service worker, because content scripts cannot see the page's jQuery and many `.gov.in` sites block inline scripts.
 
 The Sarvam key stays in `.env` on the server. It is not in the extension.
 
@@ -52,8 +52,9 @@ Defaults when keyed: `saaras:v4` (speech-to-text, auto language detect) · `sarv
 1. Backend on `http://localhost:8000` (compose starts it, or run uvicorn yourself).
 2. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → select the `extension/` folder.
 3. Open any `http` or `https` form. After you reload the extension, refresh that tab.
-4. Click the TalkFill toolbar icon. Click **Read screen**.
-5. Hold **Hold to speak**, or type. The first time Chrome blocks the mic, use **Mic permission** in the panel.
+4. Click the TalkFill toolbar icon. The panel reads the page by itself.
+5. First time only: **Allow microphone** → allow in the tab that opens (it closes itself).
+6. Hold **Hold to speak** (or Space while the panel is focused, or Alt+Shift+T to start/stop) and speak any Indian language, or type.
 
 Details: [`extension/README.md`](extension/README.md). To upload the extension, zip the `extension/` files Chrome loads so `manifest.json` is at the root of the zip.
 
@@ -71,9 +72,10 @@ The live portal spells the district **Hanumakonda**. The filler matches Hanamkon
 - Never fills or solves **CAPTCHA**, and never fills **password**, **OTP**, or **Aadhaar**
 - `POST /api/vision` drops those fields and masks mobile- and Aadhaar-like numbers in page text
 - Without `SARVAM_API_KEY`, the replica still runs (browser Web Speech + rules parser + browser TTS)
-- Without a key, the extension's Read screen keeps the DOM field list only. Vision, and answers about an unfamiliar form, do not run. The rule parser can still fill a CPGRAMS-shaped registration from the demo utterance
+- Without a key, the extension runs in Demo Mode: browser speech (Google) with a fixed language, the rule parser (CPGRAMS-style details), browser voice. Answers about an unfamiliar page need the key
 - Audio / transcripts are processed in memory for the turn — not persisted
-- The web app uses relative `/api/...` URLs only (nginx / Vite proxy). The extension calls `http://localhost:8000`
+- The web app uses relative `/api/...` URLs only (nginx / Vite proxy). The extension calls `http://localhost:8000` by default (change it in the panel's Settings)
+- The extension never claims a fill it could not make: each write is read back and failures are spoken honestly
 
 ---
 
@@ -100,10 +102,10 @@ See [`.env.example`](.env.example). All are optional. Compose must start when `.
 | | No `SARVAM_API_KEY` | Key set |
 |---|---|---|
 | Replica (`:5173`) | Browser speech → `/api/brain` (rule parser) → browser voice. Sample utterance fills the registration form. | `/api/stt` → `/api/brain` (`sarvam-105b`) → `/api/tts` |
-| Extension Read screen | `/api/vision` returns 503 `sarvam_key_not_set`. Panel keeps the DOM field list. | Screenshot + DOM → `gemma4` → cleaned `page_context` |
-| Questions about an unfamiliar form | Do not run. The rule parser cannot answer from that page. | Brain answers from the screen text |
-| Fills | CPGRAMS-shaped registration from the demo utterance | Any fields vision returned (text, radio, checkbox, select) |
-| Extension mic / voice | Chrome speech recognition. Browser speaks the reply (`/api/tts` is 503). | Mic is still Chrome speech. Spoken reply uses Bulbul, then browser voice if TTS fails |
+| Extension page reading | Automatic, from the page's HTML (no screenshot) | Same. Optional screenshot → `gemma4` if enabled in Settings |
+| Questions about an unfamiliar form | Do not run. The rule parser cannot answer from that page. | Brain answers from the page text |
+| Fills | CPGRAMS-shaped details from the rule parser | Any field on the page (text, radio, checkbox, select) |
+| Extension mic / voice | Browser speech (Google), fixed language. Browser voice. Replies outside te/hi/en in English. | `/api/stt` with Auto language (11 languages) → reply translated to that language → Bulbul |
 
 `/api/stt` and `/api/tts` return 503 `{"error":"sarvam_key_not_set"}` with no key, and 502 when Sarvam fails. `/api/brain` does not 503: it uses the rule parser (`engine: demo-rules`), or `sarvam-fallback-rules` if the LLM call fails. CPGRAMS field ids still use the original validator. Other page fields go through `validate_page_actions`.
 
@@ -114,13 +116,13 @@ See [`.env.example`](.env.example). All are optional. Compose must start when `.
 ```
 backend/      FastAPI — /api/stt, /api/brain, /api/tts, /api/vision, CPGRAMS schema, tests
 frontend/     React + Vite + Tailwind — replica form, fillEngine, Demo Mode mic
-extension/    MV3 side panel — Read screen, on-demand page scripts, fill on any http(s) form
+extension/    MV3 side panel — Sarvam voice, automatic page reading, fill on any http(s) form
 docs/         SPEC.md (original brief), DECISIONS.md, DEMO_SCRIPT.md
 docker-compose.yml
 .env.example
 ```
 
-Extension scripts injected on demand: `pageReader.js`, `fillAny.js`, `content.js`. `mapping.js` and `fillLive.js` remain from the older CPGRAMS-only path and are not injected. Vision code: `backend/app/sarvam/vision.py`, `backend/app/parse/screen.py`.
+Extension scripts injected on demand: `lib/sensitive.js`, `pageReader.js`, `fillAny.js`, `content.js`. Side-panel helpers in `extension/lib/`. Test form: `extension/test/fixtures/form.html`. Vision code: `backend/app/sarvam/vision.py`, `backend/app/parse/screen.py`. Extension v2 design: `docs/extension-v2-design.md`.
 
 ---
 
@@ -155,9 +157,11 @@ ruff check .
 
 - [ ] Backend up on `:8000`
 - [ ] Extension loaded unpacked from `extension/`
-- [ ] On an `http`/`https` form: **Read screen** lists fields
-- [ ] With no key, the panel says vision needs the key and keeps the DOM field list. The demo utterance can still fill a CPGRAMS-shaped registration
-- [ ] With a key, a follow-up turn answers from that screen or fills text, radio, checkbox, and select fields. Select2 updates on the page
+- [ ] On an `http`/`https` form the panel shows the field count without any click
+- [ ] Mic permission: one-time "Allow microphone" step, then Hold to speak appears by itself
+- [ ] With no key: Demo Mode banner; the demo utterance fills a CPGRAMS-shaped registration
+- [ ] With a key: a Telugu, a Hindi and a Tamil turn are each answered and read back in that language; Select2 updates on the page
+- [ ] A field that cannot be set is reported ("couldn't set …"), never read back as filled
 - [ ] Captcha, password, OTP, and Aadhaar stay empty. Submit is not clicked
 
 ### D — Secrets & repo hygiene
@@ -180,9 +184,9 @@ ruff check .
 
 The replica keeps running: browser speech recognition, the local rule parser, browser `speechSynthesis`. Graders never need a Sarvam key for that form.
 
-The extension still opens. Read screen stores the DOM inventory when vision returns 503. Fills that depend on understanding an unfamiliar page, and answers about that page, wait until a key is set. A failed vision call leaves the last successful read in place.
+The extension still opens and reads the page. It switches to Demo Mode (browser speech, rule parser, browser voice). Answers about an unfamiliar page wait until a key is set.
 
-When a key is present, the replica can call Saaras, `sarvam-105b`, and Bulbul. The extension's Read screen calls `gemma4`. Brain or TTS failures fall back to the rule parser and browser voice.
+When a key is present, the replica and the extension call Saaras, `sarvam-105b`, and Bulbul (the extension calls `gemma4` only if screenshot vision is turned on). STT failure is spoken as an apology; brain or TTS failures fall back to the rule parser and browser voice; a failed translation falls back to English.
 
 ---
 

@@ -127,7 +127,7 @@ export function sttStep(audio: Blob, filename: string, language: string, state?:
 
 // ---------------------------------------------------------------- 2) brain
 
-export type Intent = "fill" | "correct" | "question" | "clarify" | "review" | "readback" | "help";
+export type Intent = "fill" | "correct" | "question" | "clarify" | "review" | "readback" | "help" | "ack";
 
 export interface BrainResponse {
   transcript: string;
@@ -135,7 +135,7 @@ export interface BrainResponse {
   actions: TurnAction[];
   rejected: Rejected[];
   reply_text: string;
-  reply_source: "template" | "llm";
+  reply_source: "template" | "template+llm" | "llm";
   language: string;
   missing_required: string[];
   engine: "sarvam" | "sarvam-fallback-rules" | "demo-rules";

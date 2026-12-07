@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from app import assist, pipeline, services
 from app.config import get_settings
 from app.forms import cpgrams
+from app.parse import brain as brain_llm
 from app.parse.llm_mapper import ExtractError
 from app.sarvam.client import SarvamError, close_client
 
@@ -58,6 +59,8 @@ async def health() -> dict:
         "status": "ok",
         "sarvam_key_set": settings.sarvam_key_set,
         "models": settings.public_models(),
+        # Every language STT can detect and the brain / TTS can answer in.
+        "languages": [{"code": c, "name": n} for c, n in brain_llm.LANG_NAMES.items()],
     }
 
 
@@ -234,6 +237,44 @@ async def api_brain(body: BrainIn) -> dict:
         len(out["actions"]),
         len(out["rejected"]),
         out["timings_ms"],
+    )
+    return out
+
+
+class FillItem(BaseModel):
+    field: str = Field(..., max_length=200)
+    op: str = Field("set", max_length=10)
+    value: str | None = Field(None, max_length=2000)
+    code: str = Field("", max_length=40)
+
+
+class ReadbackIn(BaseModel):
+    language: str = "en-IN"
+    intent: str = "fill"
+    page_context: dict[str, Any] = Field(default_factory=dict)
+    form_state: dict[str, Any] = Field(default_factory=dict)
+    applied: list[FillItem] = Field(default_factory=list, max_length=200)
+    failed: list[FillItem] = Field(default_factory=list, max_length=200)
+    rejected: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+
+
+@app.post("/api/readback")
+async def api_readback(body: ReadbackIn) -> dict:
+    """Reply after a fill where some fields failed on the page. Templates only; no key needed."""
+    out = await services.readback_reply(
+        language=body.language,
+        intent=body.intent,
+        page_context=body.page_context,
+        form_state=body.form_state,
+        applied=[a.model_dump() for a in body.applied],
+        failed=[f.model_dump() for f in body.failed],
+        rejected=body.rejected,
+    )
+    log.info(
+        "readback lang=%s applied=%d failed=%d",
+        out["language"],
+        len(body.applied),
+        len(body.failed),
     )
     return out
 

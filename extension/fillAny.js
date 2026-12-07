@@ -1,14 +1,21 @@
 /**
  * Fill any form from TalkFill actions {field, op, value}.
- * Field is the key TalkFillPage.readPage() assigned.
- * Never writes captcha / security code / password / OTP / Aadhaar.
+ * Field is the key TalkFillPage.readPage() assigned; elements come from
+ * TalkFillPage.registry (the last read), so no re-read per action.
+ *
+ * Every write is read back. A failure carries a code the panel sends to
+ * /api/readback so the spoken reply never claims a field it could not set:
+ *   field_not_found · forbidden · option_unavailable · not_applied
+ *
+ * Never writes captcha / security code / password / OTP / PIN / Aadhaar.
  * Never clicks Submit and never calls form.submit().
- * No imports — content-script global.
+ * No imports — content-script global. Needs lib/sensitive.js and pageReader.js first.
  */
 (function (global) {
+  const S = global.TalkFillSensitive;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const FORBIDDEN = /captcha|security code|password|otp|aadhaar|aadhar/i;
   const GENDER_CODE = { male: "M", female: "F", transgender: "O" };
+  const DEPENDENT_WAIT_MS = 400;
 
   function cssEscape(s) {
     return typeof CSS !== "undefined" && CSS.escape
@@ -27,6 +34,10 @@
     return collapse(s).toLowerCase();
   }
 
+  function digits(s) {
+    return String(s || "").replace(/\D/g, "");
+  }
+
   function nativeSet(el, value) {
     const proto = Object.getPrototypeOf(el);
     const desc = Object.getOwnPropertyDescriptor(proto, "value");
@@ -36,12 +47,6 @@
 
   function fire(el, ...types) {
     for (const t of types) el.dispatchEvent(new Event(t, { bubbles: true }));
-  }
-
-  function identityForbidden(name, id, label) {
-    const parts = [name, id, label].filter(Boolean).join(" ");
-    const normalized = parts.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
-    return FORBIDDEN.test(parts) || FORBIDDEN.test(normalized);
   }
 
   function isWidgetChrome(el) {
@@ -91,38 +96,12 @@
     return "";
   }
 
-  function controlLabel(el) {
-    const own = optionLabel(el);
-    if (own && el.type !== "radio") return own;
-    const group = el.closest(".form-group, .form-row, fieldset, tr");
-    if (group) {
-      const lab = group.querySelector("label, legend, .control-label, .form-label");
-      if (lab && !lab.contains(el) && !lab.querySelector("input[type='radio'], input[type='checkbox']")) {
-        const t = textWithout(lab);
-        if (t) return t;
-      }
-    }
-    return own;
-  }
-
-  function forbiddenControl(key, els) {
-    if (identityForbidden(key, "", "")) return true;
-    for (const el of els) {
-      const type = (el.getAttribute("type") || "").toLowerCase();
-      if (type === "password") return true;
-      const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
-      if (ac.includes("password") || ac.includes("one-time-code")) return true;
-      if (identityForbidden(el.getAttribute("name") || "", el.id || "", controlLabel(el))) return true;
-    }
-    return false;
-  }
-
+  /** Fallback lookup by name / id when the registry entry is gone or stale. */
   function findControls(key, expectedType) {
     const raw = String(key);
-    const esc = cssEscape(raw);
     let named = [];
     try {
-      named = Array.from(document.querySelectorAll(`[name="${esc}"]`));
+      named = Array.from(document.querySelectorAll(`[name="${cssEscape(raw)}"]`));
     } catch (e) {
       named = [];
     }
@@ -149,17 +128,35 @@
     return [byId];
   }
 
-  function flashEl(el) {
+  /** Registry first; if a framework re-rendered the field, find it again by name / id. */
+  function locate(key) {
+    const entry = global.TalkFillPage && global.TalkFillPage.registry.get(key);
+    if (entry && entry.els.length && entry.els.every((el) => el.isConnected)) {
+      return { els: entry.els, label: entry.label || "", type: entry.type || "" };
+    }
+    const type = entry ? entry.type : "";
+    return { els: findControls(key, type), label: entry ? entry.label || "" : "", type };
+  }
+
+  function forbiddenControl(key, els, label) {
+    if (S.matches(key, label)) return true;
+    return els.some((el) => S.isSensitiveControl(el, label));
+  }
+
+  function mark(el, ok) {
     if (!el) return;
     const target = el.closest(".form-group") || el.closest(".form-row") || el.closest(".row") || el.parentElement || el;
     const prev = target.style.outline;
     const prevBg = target.style.backgroundColor;
-    target.style.outline = "2px solid #1b8f3a";
-    target.style.backgroundColor = "#e6f7eb";
-    setTimeout(() => {
-      target.style.outline = prev;
-      target.style.backgroundColor = prevBg;
-    }, 1500);
+    target.style.outline = ok ? "2px solid #1b8f3a" : "2px solid #c62828";
+    target.style.backgroundColor = ok ? "#e6f7eb" : "#fdecea";
+    setTimeout(
+      () => {
+        target.style.outline = prev;
+        target.style.backgroundColor = prevBg;
+      },
+      ok ? 1500 : 6000,
+    );
   }
 
   function isPlaceholder(o) {
@@ -183,16 +180,9 @@
     return "";
   }
 
-  function wanted(value) {
-    const raw = String(value ?? "").trim();
-    const out = [raw];
-    const alias = districtAlias(raw);
-    if (alias) out.push(alias);
-    return out;
-  }
-
   function findOption(sel, value) {
-    const wants = wanted(value).map(norm).filter(Boolean);
+    const raw = String(value ?? "").trim();
+    const wants = [raw, districtAlias(raw)].map(norm).filter(Boolean);
     const opts = Array.from(sel.options || []).filter((o) => !isPlaceholder(o));
     for (const w of wants) {
       for (const o of opts) {
@@ -209,119 +199,56 @@
 
   async function waitFor(fn, timeoutMs) {
     const start = Date.now();
-    const limit = timeoutMs == null ? 4000 : timeoutMs;
     for (;;) {
       const v = fn();
       if (v) return v;
-      if (Date.now() - start >= limit) return null;
+      if (Date.now() - start >= timeoutMs) return null;
       await sleep(50);
     }
   }
 
   /**
-   * Select2 listens on the page's jQuery, which a content script cannot see.
-   * Use this world's jQuery when it is the page, otherwise run the same
-   * `$(sel).val(optionValue).trigger("change")` in the page world.
-   * Returns true when Select2 handled it.
+   * Select2 listens on the page's jQuery, which this isolated world cannot see,
+   * and many .gov.in sites block inline scripts. The service worker runs
+   * `$(sel).val(v).trigger("change")` in the page (MAIN) world instead.
    */
-  async function trySelect2(sel, optionValue) {
-    const $ = global.jQuery || global.$;
-    if ($ && $.fn && typeof $.fn.select2 === "function") {
-      $(sel).val(optionValue).trigger("change");
-      return true;
-    }
-    const mark = `tf${Math.random().toString(36).slice(2)}`;
-    const selector = `[data-talkfill-target="${mark}"]`;
-    sel.setAttribute("data-talkfill-target", mark);
-    const script = document.createElement("script");
-    script.textContent = [
-      "(function(){try{",
-      `var s=document.querySelector(${JSON.stringify(selector)});`,
-      "if(!s)return;",
-      "var $=window.jQuery||window.$;",
-      "if($&&$.fn&&typeof $.fn.select2==='function'){",
-      `$(s).val(${jsLiteral(optionValue)}).trigger("change");`,
-      "s.setAttribute('data-talkfill-select2','1');",
-      "}",
-      "}catch(e){}})();",
-    ].join("");
+  async function writeSelect2(sel, optionValue) {
+    if (!global.chrome?.runtime?.sendMessage) return false;
+    const markId = `tf${Math.random().toString(36).slice(2)}`;
+    const selector = `[data-talkfill-target="${markId}"]`;
+    sel.setAttribute("data-talkfill-target", markId);
     try {
-      (document.documentElement || document.head || document.body).appendChild(script);
-      script.remove();
+      const res = await chrome.runtime.sendMessage({ type: "TF_SELECT2", selector, value: String(optionValue) });
+      return !!(res && res.ok);
     } catch (e) {
-      /* page CSP can refuse the inline script */
+      return false;
+    } finally {
+      sel.removeAttribute("data-talkfill-target");
     }
-    let used = sel.getAttribute("data-talkfill-select2") === "1";
-    sel.removeAttribute("data-talkfill-select2");
-    if (!used && global.chrome?.runtime?.sendMessage) {
-      // MAIN world is not blocked by the page CSP. The service worker runs it.
-      try {
-        const res = await chrome.runtime.sendMessage({
-          type: "TALKFILL_SELECT2",
-          selector,
-          value: String(optionValue),
-        });
-        used = !!(res && res.ok);
-      } catch (e) {
-        used = false;
-      }
-    }
-    sel.removeAttribute("data-talkfill-target");
-    return used;
-  }
-
-  function jsLiteral(value) {
-    return JSON.stringify(String(value))
-      .replace(/</g, "\\u003c")
-      .replace(/>/g, "\\u003e")
-      .replace(/&/g, "\\u0026");
   }
 
   async function setSelectElement(sel, optionValue) {
-    if (await trySelect2(sel, optionValue)) return;
+    // Checked now, not at read time: Select2 is often set up late, or torn down
+    // and re-created when a dependent list (District) reloads.
+    if (global.TalkFillPage.isSelect2Native(sel) && (await writeSelect2(sel, optionValue))) return;
     nativeSet(sel, optionValue);
     fire(sel, "input", "change", "blur");
   }
 
-  function locate(key) {
-    const read = safeRead();
-    const known = (read.fields || []).find((f) => f.key === key);
-    const expected = known ? known.type : "";
-    let els = findControls(key, expected);
-    if (!els.length && known) els = findControls(known.key, expected);
-    return { els, label: known ? known.label || "" : "" };
+  function fail(key, value, code, error) {
+    return { field: key, ok: false, value: String(value ?? ""), code, error: error || code };
   }
 
-  function safeRead() {
-    try {
-      if (global.TalkFillPage && typeof global.TalkFillPage.readPage === "function") {
-        return global.TalkFillPage.readPage() || {};
-      }
-    } catch (e) {
-      /* reader missing or threw */
-    }
-    return { fields: [], form_state: {} };
-  }
-
-  function tier(action, label) {
-    const blob = `${action.field || ""} ${label || ""}`;
-    if (/district/i.test(blob)) return 1;
-    if (/state/i.test(blob)) return 0;
-    return 2;
-  }
-
-  async function applyOne(action, timeoutMs) {
+  async function applyOne(action, opts) {
     const key = action && action.field != null ? String(action.field) : "";
     const op = action && action.op === "clear" ? "clear" : "set";
     const raw = action && action.value != null ? String(action.value) : "";
-    if (!key) return { field: key, ok: false, value: raw, error: "field not found" };
+    if (!key) return fail(key, raw, "field_not_found");
 
     const found = locate(key);
     const els = found.els;
-    if (!els.length) return { field: key, ok: false, value: raw, error: "field not found" };
-    if (forbiddenControl(key, els) || identityForbidden(key, "", found.label)) {
-      return { field: key, ok: false, value: "", error: "forbidden field" };
-    }
+    if (!els.length) return fail(key, raw, "field_not_found");
+    if (forbiddenControl(key, els, found.label)) return fail(key, "", "forbidden");
 
     const first = els[0];
 
@@ -333,59 +260,67 @@
             fire(r, "input", "change");
           }
         });
-        flashEl(first);
-        return { field: key, ok: true, value: "" };
+        const ok = !els.some((r) => r.checked);
+        mark(first, ok);
+        return ok ? { field: key, ok: true, value: "" } : fail(key, "", "not_applied");
       }
       const target = matchRadio(els, raw);
-      if (!target) return { field: key, ok: false, value: raw, error: `no radio "${raw}"` };
+      if (!target) {
+        mark(first, false);
+        return fail(key, raw, "option_unavailable", `no radio "${raw}"`);
+      }
       if (!target.checked) target.click();
       fire(target, "blur");
-      flashEl(target);
-      const shown = optionLabel(target) || target.value;
-      return { field: key, ok: true, value: shown };
+      mark(target, target.checked);
+      if (!target.checked) return fail(key, raw, "not_applied");
+      return { field: key, ok: true, value: optionLabel(target) || target.value };
     }
 
     if (first instanceof HTMLSelectElement) {
       if (op === "clear" || raw.trim() === "") {
         await setSelectElement(first, "");
-        flashEl(first);
+        mark(first, true);
         return { field: key, ok: true, value: "" };
       }
       const match = await waitFor(() => {
-        const again = findControls(key, "select");
+        const again = locate(key).els;
         const sel = again.find((el) => el instanceof HTMLSelectElement) || first;
-        if (!sel || sel.disabled) return null;
+        if (!sel || !sel.isConnected || sel.disabled) return null;
         const o = findOption(sel, raw);
         return o ? { sel, o } : null;
-      }, timeoutMs);
+      }, opts.optionTimeoutMs);
       if (!match) {
-        return { field: key, ok: false, value: raw, error: `option "${raw}" not available` };
+        mark(first, false);
+        return fail(key, raw, "option_unavailable", `option "${raw}" not available`);
       }
       await setSelectElement(match.sel, match.o.value);
-      flashEl(match.sel);
-      // State → District (and any other dependent list) loads after change.
-      await sleep(400);
+      const ok = match.sel.value === match.o.value;
+      mark(match.sel, ok);
+      // A later select in this batch may be the dependent list (State → District).
+      if (ok && opts.selectFollows) await sleep(DEPENDENT_WAIT_MS);
+      if (!ok) return fail(key, raw, "not_applied");
       return { field: key, ok: true, value: collapse(match.o.text || "") || match.o.value };
     }
 
     if (first instanceof HTMLInputElement && first.type === "checkbox") {
       const want = checkboxChecked(op, raw, first);
-      if (want === null) {
-        return { field: key, ok: false, value: raw, error: "unsupported checkbox value" };
-      }
+      if (want === null) return fail(key, raw, "not_applied", "unsupported checkbox value");
       if (first.checked !== want) first.click();
       if (first.checked !== want) {
         first.checked = want;
         fire(first, "input", "change");
       }
-      flashEl(first);
+      const ok = first.checked === want;
+      mark(first, ok);
+      if (!ok) return fail(key, raw, "not_applied");
       return { field: key, ok: true, value: want ? "yes" : "" };
     }
 
     if (first instanceof HTMLInputElement || first instanceof HTMLTextAreaElement) {
       const kind = (first.getAttribute("type") || "").toLowerCase();
-      if (["file", "submit", "button", "image", "reset", "hidden", "password"].includes(kind)) {
-        return { field: key, ok: false, value: "", error: kind === "password" ? "forbidden field" : "unsupported element" };
+      if (kind === "password") return fail(key, "", "forbidden");
+      if (["file", "submit", "button", "image", "reset", "hidden"].includes(kind)) {
+        return fail(key, raw, "not_applied", "unsupported element");
       }
       const out = op === "clear" ? "" : raw;
       first.focus({ preventScroll: true });
@@ -393,11 +328,15 @@
       fire(first, "input", "change");
       first.blur();
       fire(first, "blur");
-      flashEl(first);
+      const now = String(first.value || "");
+      // Input masks may reformat ("98480 12345"); same digits still counts.
+      const ok = norm(now) === norm(out) || (digits(out).length > 0 && digits(now) === digits(out));
+      mark(first, ok);
+      if (!ok) return fail(key, raw, "not_applied", `page kept "${now}"`);
       return { field: key, ok: true, value: out };
     }
 
-    return { field: key, ok: false, value: raw, error: "unsupported element" };
+    return fail(key, raw, "not_applied", "unsupported element");
   }
 
   function matchRadio(radios, value) {
@@ -426,31 +365,51 @@
     return null;
   }
 
+  /** State before District before everything else; then page (DOM) order. */
+  function tier(action, label) {
+    const blob = `${action.field || ""} ${label || ""}`;
+    if (/district/i.test(blob)) return 1;
+    if (/state/i.test(blob)) return 0;
+    return 2;
+  }
+
+  function domIndex(key, order) {
+    const entry = global.TalkFillPage.registry.get(key);
+    const el = entry && entry.els[0];
+    const i = el ? order.indexOf(el) : -1;
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  }
+
   async function applyActions(actions, opts) {
-    const timeoutMs = opts && opts.optionTimeoutMs != null ? opts.optionTimeoutMs : 4000;
-    const list = Array.isArray(actions) ? actions.slice() : [];
-    const labels = {};
-    for (const f of safeRead().fields || []) labels[f.key] = f.label || "";
-    list.sort((a, b) => tier(a || {}, labels[(a && a.field) || ""]) - tier(b || {}, labels[(b && b.field) || ""]));
+    const optionTimeoutMs = opts && opts.optionTimeoutMs != null ? opts.optionTimeoutMs : 4000;
+    const registry = global.TalkFillPage.registry;
+    const order = Array.from(document.querySelectorAll("input, textarea, select"));
+    const list = (Array.isArray(actions) ? actions : []).filter(Boolean).map((a) => {
+      const key = String(a.field ?? "");
+      const entry = registry.get(key);
+      return {
+        action: a,
+        tier: tier(a, entry ? entry.label : ""),
+        pos: domIndex(key, order),
+        isSelect: !!(entry && entry.type === "select"),
+      };
+    });
+    list.sort((a, b) => a.tier - b.tier || a.pos - b.pos);
 
     const results = [];
-    for (const action of list) {
+    for (let i = 0; i < list.length; i += 1) {
+      const selectFollows = list.slice(i + 1).some((x) => x.isSelect);
       try {
-        results.push(await applyOne(action, timeoutMs));
+        results.push(await applyOne(list[i].action, { optionTimeoutMs, selectFollows }));
       } catch (e) {
-        results.push({
-          field: action && action.field != null ? String(action.field) : "",
-          ok: false,
-          value: action && action.value != null ? String(action.value) : "",
-          error: String(e),
-        });
+        const a = list[i].action;
+        results.push(fail(String(a.field ?? ""), a.value, "not_applied", String(e)));
       }
-      await sleep(30);
     }
 
     let form_state = {};
     try {
-      form_state = (safeRead().form_state) || {};
+      form_state = global.TalkFillPage.readValues().form_state || {};
     } catch (e) {
       form_state = {};
     }

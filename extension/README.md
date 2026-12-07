@@ -1,46 +1,83 @@
-# TalkFill Chrome extension
+# TalkFill Chrome extension (v2)
 
-Side panel for any web form. It reads the screen you have open, asks the local backend to understand that view, then holds a conversation that answers from the screen or fills the form.
+Side panel for any web form. Speak in any Indian language Sarvam detects (Telugu, Hindi, English,
+Tamil, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Odia): TalkFill fills the form on
+the open tab and answers questions from that page, replying in the same language. Same pipeline as
+the replica site. Design: [`docs/extension-v2-design.md`](../docs/extension-v2-design.md).
 
-## Load unpacked
+## Load and test
 
-1. Start the backend (`docker compose up --build`, or uvicorn on port 8000). The panel calls `http://localhost:8000`.
-2. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → select this `extension/` folder.
-3. Open any `http` or `https` form. After you reload the extension, refresh that tab.
-4. Click the TalkFill icon. The side panel opens.
-5. Click **Read screen**.
-6. Hold **Hold to speak**, or type. The first time Chrome blocks the mic, click **Mic permission**, allow it in the tab that opens, then return to the panel.
+1. Start the backend: `docker compose up --build` (or uvicorn on port 8000).
+2. Chrome → `chrome://extensions` → **Developer mode** on → **Load unpacked** → select this
+   `extension/` folder. After any change here, click ↻ on the TalkFill card **and refresh the form tab**.
+3. Open any `http`/`https` form, click the TalkFill icon. The panel reads the page by itself
+   (no button) and shows "*title* · *N* fields · *M* required empty".
+4. First time only: the panel shows **Allow microphone** → a tab opens → click
+   "Allow microphone" → allow the prompt → the tab closes and the panel shows **Hold to speak**.
+5. Hold the button (or hold **Space** while the panel is focused), speak, release. Or press
+   **Alt+Shift+T** anywhere in Chrome to start, and again to stop. Recording stops by itself at 25 s.
+6. Or type in the box and press Enter. **Review** reads back everything filled so far.
 
-TalkFill reads `http` and `https` pages. On a `chrome://` page or an extension page it says so and waits for a normal tab.
+Settings (collapsed card): backend URL (default `http://localhost:8000`) and the optional screenshot
+vision. Debug (collapsed): re-read, copy the page context, sample sentences, per-turn log with timings.
 
-Host permission is `<all_urls>` plus `http://localhost:8000/*` and `http://127.0.0.1:8000/*`. There is no static `content_scripts` entry. The panel injects `pageReader.js`, `fillAny.js`, and `content.js` when it reads or fills.
+Test form: `cd extension && python3 -m http.server 8765`, then open
+`http://127.0.0.1:8765/test/fixtures/form.html` — State→District loading, Pin Code vs PIN,
+Footpath vs OTP, Aadhaar, password, captcha, and a field that refuses writes.
 
-## Conversation
+## One turn
 
-**Read screen** captures the visible tab and reads the DOM: labels, current values, options, and visible help or FAQ text, including fields below the fold. That result is the page context for every follow-up.
+1. Hold mic → `MediaRecorder` → 16 kHz mono WAV (`lib/audio.js`, port of the replica's recorder).
+2. `POST /api/stt` (`language=auto`) — Sarvam detects the language. At the same time the panel
+   re-reads the page (`TF_READ`).
+3. `POST /api/brain` with the transcript, detected language, page context, current values, last 3 turns.
+4. Fill (`TF_APPLY`). Each write is read back; failures carry a code (`option_unavailable`,
+   `field_not_found`, `forbidden`, `not_applied`).
+5. If anything failed, `POST /api/readback` replaces the reply so it never claims a field that was
+   not set. Failed fields get a red outline.
+6. `POST /api/tts` (Bulbul) in the reply language → play. Browser voice if TTS is unavailable.
+   Pressing the mic while it speaks interrupts.
 
-Speak or type. TalkFill refreshes the current field values, then answers from that screen or fills the form. It writes text inputs, textareas, radios, checkboxes, and selects. Select2 is written in the page world by the service worker (`background.js`), because a content script cannot see the page's jQuery and many `.gov.in` sites block inline scripts.
+Languages: **Auto** is the default. Replies outside Telugu/Hindi/English are translated by the backend
+with names and numbers kept exactly. If detection keeps guessing wrong, pick a language in the list.
+Very short Latin replies ("ok", "haan") keep the previous turn's language.
 
-Follow-up turns keep using that screen read until you click **Read screen** again. On a long form, scroll, then **Read screen** again so the new viewport is in the screenshot.
+## Without a Sarvam key (Demo Mode)
 
-The mic is Chrome speech recognition. Spoken replies use `/api/tts` when a Sarvam key is set on the backend. When TTS is unavailable, the browser speaks the reply.
+Banner: "browser speech (Google) + rule parser". The mic uses Chrome speech recognition with a fixed
+language (Auto needs the key). The rule parser understands CPGRAMS-style details; replies outside
+te/hi/en stay English. Nothing dead-ends.
 
 ## What it will not do
 
-It never fills captcha, password, OTP, or Aadhaar. It never clicks Submit and never calls `form.submit()`.
+Never fills captcha, password, OTP, PIN, or Aadhaar (`lib/sensitive.js`, mirrored in
+`backend/app/sensitive.py`; "Pin Code"/"Pincode" are allowed). Never clicks Submit, never calls
+`form.submit()`. The optional screenshot blurs sensitive fields and captcha images first.
 
-## Vision and the Sarvam key
+## Files
 
-Vision needs `SARVAM_API_KEY` on the backend. The key is not packaged with the extension.
+| File | Runs in | Job |
+|---|---|---|
+| `manifest.json` | Chrome | MV3; `sidePanel, storage, scripting, tabs`; `<all_urls>`; `toggle-recording` command |
+| `background.js` | service worker | open panel; Select2 write in the page (MAIN) world; forward the shortcut |
+| `sidepanel.html/.css/.js` | side panel | UI state, recording, backend calls, tab tracking, reconciliation |
+| `lib/audio.js` | side panel | recorder + WAV (port of `frontend/src/audio/*.ts` — keep in sync) |
+| `lib/speech.js` | side panel | Demo Mode browser speech + browser voice |
+| `lib/languages.js` | side panel | fallback language list, STT-failed / fill-failed phrases (11 languages), samples |
+| `lib/sensitive.js` | form tab | sensitive-field word list |
+| `pageReader.js` | form tab | fields, labels, values, page text; element registry |
+| `fillAny.js` | form tab | writes + verification + failure codes |
+| `content.js` | form tab | `TF_READ` / `TF_APPLY` / `TF_BLUR_SENSITIVE`; watches the page and sends `TF_PAGE_CHANGED` |
+| `permission.html/.js` | own tab | one-time mic grant |
 
-With no key, `/api/vision` returns 503 `sarvam_key_not_set` and TalkFill keeps the DOM field list only. Questions about the page, and fills on a form that is not the built-in CPGRAMS shape, need that key. The rule parser can still fill a CPGRAMS-style registration from the demo utterance.
+No static `content_scripts`: the panel injects `lib/sensitive.js`, `pageReader.js`, `fillAny.js`,
+`content.js` when a tab is first read.
 
-With a key, Read screen calls `gemma4` (`SARVAM_VISION_MODEL`). Later turns call the brain and Bulbul TTS.
+## Known limits
 
-## What the panel calls
-
-**Read screen:** JPEG of the visible tab, DOM inventory, `POST /api/vision` (multipart image, url, title, dom JSON). Image types the backend accepts are jpeg, png, and webp. On 503 `sarvam_key_not_set`, the DOM read is stored as the page context. Another vision error leaves the last successful read in use.
-
-**Speak or type:** read the DOM again for current values only, `POST /api/brain` with the stored screen text and field labels, apply any fill actions on the page, then `POST /api/tts`. Vision runs again only from **Read screen**.
-
-`mapping.js` and `fillLive.js` are the older CPGRAMS-only helpers. The panel does not inject them. Chrome needs `manifest.json`, `background.js`, `sidepanel.html`, `sidepanel.css`, `sidepanel.js`, `pageReader.js`, `fillAny.js`, `content.js`, `permission.html`, `permission.js`, and `icons/`.
+- Space push-to-talk only works while the panel has focus; click into the page and Space goes to the page.
+- The shortcut is a toggle (Chrome reports the key press only), and needs the panel open.
+- Forms inside iframes are not read yet (planned v2.1). Open shadow DOM, ARIA comboboxes and
+  table-row labels arrive with the new reader (design Phases 3–4).
+- Typed Marathi is guessed as Hindi (same script); spoken Marathi is detected from the audio.
+- The non-English failure phrases in `lib/languages.js` need a native-speaker check.

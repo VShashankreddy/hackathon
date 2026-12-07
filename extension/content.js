@@ -1,63 +1,137 @@
 /**
- * Content script: read any page form and apply TalkFill fills.
- * Expects pageReader.js (TalkFillPage) and fillAny.js (TalkFillFill) first.
- * Never clicks Submit. Never adds a default country. Never fills captcha.
+ * Content script in the form tab. Loaded after lib/sensitive.js, pageReader.js, fillAny.js.
+ *
+ * Panel → tab:  TF_READ, TF_APPLY, TF_BLUR_SENSITIVE
+ * Tab → panel:  TF_PAGE_CHANGED (debounced; only when the field list changes, not values)
+ *
+ * Never clicks Submit. Never fills captcha / password / OTP / PIN / Aadhaar.
  */
 (function () {
-  if (self.__TALKFILL_CONTENT__) return;
-  self.__TALKFILL_CONTENT__ = true;
-
-  function fail(sendResponse, e) {
-    sendResponse({ ok: false, error: String(e) });
+  // Injected again after an extension reload or on demand: retire the old copy first.
+  if (self.__TF_CONTENT__ && typeof self.__TF_CONTENT__.dispose === "function") {
+    try {
+      self.__TF_CONTENT__.dispose();
+    } catch (e) {
+      /* old copy already dead */
+    }
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || !msg.type) return;
+  const DEBOUNCE_MS = 600;
+  let rev = 0;
+  let lastSignature = "";
+  let timer = 0;
+  let paused = false;
+  let blurStyle = null;
 
-    if (msg.type === "TALKFILL_PING") {
-      try {
-        sendResponse({ ok: true, url: location.href });
-      } catch (e) {
-        fail(sendResponse, e);
-      }
-      return;
+  function safeSignature() {
+    try {
+      return self.TalkFillPage.signature();
+    } catch (e) {
+      return "";
     }
+  }
 
-    if (msg.type === "TALKFILL_READ_PAGE") {
-      try {
-        sendResponse({ ok: true, ...self.TalkFillPage.readPage() });
-      } catch (e) {
-        fail(sendResponse, e);
-      }
-      return;
+  function notify() {
+    try {
+      chrome.runtime.sendMessage({ type: "TF_PAGE_CHANGED", url: location.href, rev }).catch(() => {});
+    } catch (e) {
+      /* panel closed or extension reloaded */
     }
+  }
 
-    // Old side-panel button. Same body as a page read, plus a count.
-    if (msg.type === "TALKFILL_INSPECT") {
+  function check() {
+    timer = 0;
+    if (paused) return;
+    const sig = safeSignature();
+    if (sig !== lastSignature) {
+      lastSignature = sig;
+      rev += 1;
+      notify();
+    }
+  }
+
+  const observer = new MutationObserver(() => {
+    if (paused) return;
+    clearTimeout(timer);
+    timer = setTimeout(check, DEBOUNCE_MS);
+  });
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden", "style", "class", "disabled", "aria-hidden", "aria-expanded"],
+  });
+  lastSignature = safeSignature();
+
+  /** Blur sensitive fields and captcha images before an (optional) screenshot. */
+  function setBlur(on) {
+    if (blurStyle) {
+      blurStyle.remove();
+      blurStyle = null;
+    }
+    document.querySelectorAll("[data-talkfill-blur]").forEach((el) => el.removeAttribute("data-talkfill-blur"));
+    if (!on) return;
+    const S = self.TalkFillSensitive;
+    document.querySelectorAll("input, textarea, select").forEach((el) => {
+      if (S.isSensitiveControl(el, "")) el.setAttribute("data-talkfill-blur", "1");
+    });
+    document.querySelectorAll("img, canvas").forEach((el) => {
+      const hint = `${el.id} ${el.getAttribute("class") || ""} ${el.getAttribute("alt") || ""} ${el.getAttribute("src") || ""}`;
+      if (/captcha/i.test(hint)) el.setAttribute("data-talkfill-blur", "1");
+    });
+    blurStyle = document.createElement("style");
+    blurStyle.textContent = "[data-talkfill-blur]{filter:blur(12px)!important}";
+    (document.head || document.documentElement).appendChild(blurStyle);
+  }
+
+  function onMessage(msg, _sender, sendResponse) {
+    if (!msg || typeof msg.type !== "string" || !msg.type.startsWith("TF_")) return;
+
+    if (msg.type === "TF_READ") {
       try {
         const page = self.TalkFillPage.readPage();
-        const fields = Array.isArray(page.fields) ? page.fields : [];
-        sendResponse({ ok: true, ...page, field_count: fields.length });
+        lastSignature = self.TalkFillPage.signatureOf(page.fields);
+        sendResponse({ ok: true, rev, ...page });
       } catch (e) {
-        fail(sendResponse, e);
+        sendResponse({ ok: false, error: String(e) });
       }
       return;
     }
 
-    if (msg.type === "TALKFILL_APPLY") {
+    if (msg.type === "TF_APPLY") {
       const actions = Array.isArray(msg.actions) ? msg.actions : [];
-      const optionTimeoutMs = msg.optionTimeoutMs || msg.timeoutMs || 4000;
+      paused = true; // our own writes are not "the page changed"
       Promise.resolve()
-        .then(() => self.TalkFillFill.applyActions(actions, { optionTimeoutMs }))
-        .then((out) => {
-          sendResponse({
-            ok: true,
-            results: out.results,
-            form_state: out.form_state,
-          });
-        })
-        .catch((e) => fail(sendResponse, e));
+        .then(() => self.TalkFillFill.applyActions(actions, { optionTimeoutMs: msg.optionTimeoutMs || 4000 }))
+        .then((out) => sendResponse({ ok: true, results: out.results, form_state: out.form_state }))
+        .catch((e) => sendResponse({ ok: false, error: String(e) }))
+        .finally(() => {
+          paused = false;
+          // Dependent fields may have appeared (District after State): re-check once.
+          clearTimeout(timer);
+          timer = setTimeout(check, DEBOUNCE_MS);
+        });
       return true;
     }
-  });
+
+    if (msg.type === "TF_BLUR_SENSITIVE") {
+      try {
+        setBlur(!!msg.on);
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e) });
+      }
+    }
+  }
+
+  chrome.runtime.onMessage.addListener(onMessage);
+
+  self.__TF_CONTENT__ = {
+    dispose() {
+      observer.disconnect();
+      clearTimeout(timer);
+      setBlur(false);
+      chrome.runtime.onMessage.removeListener(onMessage);
+    },
+  };
 })();

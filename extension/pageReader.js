@@ -1,12 +1,14 @@
 /**
  * Read any form on the page into a TalkFill page context.
  * Field keys are what the brain sends back. Never includes captcha,
- * security code, password, OTP, or Aadhaar controls.
- * No imports — content-script global.
+ * security code, password, OTP, PIN, or Aadhaar controls (lib/sensitive.js).
+ * Each read also rebuilds TalkFillPage.registry: Map<key, {els, label, type, widget}>,
+ * so a fill can find its elements without reading the page again.
+ * No imports — content-script global. Needs lib/sensitive.js first.
  */
 (function (global) {
   const TEXT_CAP = 8000;
-  const FORBIDDEN = /captcha|security code|password|otp|aadhaar|aadhar/i;
+  const S = global.TalkFillSensitive;
   const SKIP_INPUT_TYPES = {
     hidden: 1,
     submit: 1,
@@ -31,17 +33,8 @@
       : String(s).replace(/["\\]/g, "\\$&");
   }
 
-  function identityBlob(name, id, label) {
-    return [name, id, label]
-      .filter(Boolean)
-      .join(" ")
-      .replace(/[_-]+/g, " ")
-      .replace(/([a-z])([A-Z])/g, "$1 $2");
-  }
-
   function isForbidden(name, id, label) {
-    const blob = identityBlob(name, id, label);
-    return FORBIDDEN.test(blob) || FORBIDDEN.test([name, id, label].filter(Boolean).join(" "));
+    return S.matches(name, id, label);
   }
 
   function inputKind(el) {
@@ -389,6 +382,7 @@
     const used = new Set();
     const fields = [];
     const form_state = {};
+    const registry = new Map();
 
     for (const g of groups) {
       const el = g.els[0];
@@ -415,8 +409,17 @@
       };
       fields.push(field);
       if (value) form_state[key] = value;
+      registry.set(key, {
+        els: g.els.slice(),
+        label,
+        type,
+        widget: type === "select" && isSelect2Native(el) ? "select2" : "native",
+      });
     }
 
+    // Strong references, replaced wholesale on every read: it only ever holds
+    // the latest read's elements, and the content script dies on navigation.
+    api.registry = registry;
     return { fields, form_state };
   }
 
@@ -484,5 +487,22 @@
     };
   }
 
-  global.TalkFillPage = { readPage };
+  /** Values only (cheaper than readPage: no page text). Also refreshes the registry. */
+  function readValues() {
+    return readFields();
+  }
+
+  /** What the field list looks like, ignoring values — changes mean "read again". */
+  function signatureOf(fields) {
+    return (fields || [])
+      .map((f) => `${f.key}|${f.label}|${f.type}|${(f.options || []).length}|${f.required ? 1 : 0}`)
+      .join("\n");
+  }
+
+  function signature() {
+    return signatureOf(readFields().fields);
+  }
+
+  const api = { readPage, readValues, signature, signatureOf, isSelect2Native, registry: new Map() };
+  global.TalkFillPage = api;
 })(typeof self !== "undefined" ? self : window);

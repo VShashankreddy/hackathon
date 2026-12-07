@@ -30,7 +30,7 @@ Short record of choices made without asking, so they can be revisited.
 | 23 | M3b | Round-2 scope: Docker **replica** for zero-key grading + Chrome extension for **live** CPGRAMS demo. Vision/search/LLM audit deferred. | Live demo credibility without failing compose-without-keys. |
 | 24 | M3b | Live portal field map: `Name`, `Sex` (M/F/O), `Address1`, Select2 `Country`/`State`/`District`, `MobileNo`, `EmailAddress`; fill via jQuery `.val().trigger('change')` + 400 ms after state. | Inspected live DOM 29 Nov 2026; Select2 hides native `<select>`. |
 | 25 | M3b | CORS `allow_origin_regex=chrome-extension://.*` so the side panel can call `:8000`. | Extension is not same-origin with the API. |
-| 26 | M3b | Replica district canonical stays `Hanamkonda`; live spelling `Hanumakonda` is mapped only in `extension/mapping.js`. | Avoid breaking Demo Mode select options. |
+| 26 | M3b | Replica district canonical stays `Hanamkonda`; live spelling `Hanumakonda` is mapped only in the extension (`extension/fillAny.js` since v2; was `mapping.js`). | Avoid breaking Demo Mode select options. |
 | 27 | M3b | Live fill defaults `country=India` when the utterance omits it. | CPGRAMS Registration almost always uses India; reduces false `missing_required`. |
 
 | 28 | R2 | LLM is `sarvam-105b` with thinking off (supersedes #22's glm5.3-flash). Default route `/v1`; `SARVAM_LLM_PATH` overrides; `SARVAM_LLM_REASONING_EFFORT=none` is sent as JSON `null`. | User's plan. Docs conflict on null vs `"none"` and on route, so the smoke script tests all variants. |
@@ -54,6 +54,11 @@ Short record of choices made without asking, so they can be revisited.
 | 45 | R2 | Extension: `/api/brain` + `/api/tts` wired; mic still Chrome speech recognition. `/api/stt` in the side panel deferred (needs MediaRecorder + live-portal test). | Within the 45-min budget without shipping untested audio code. |
 | 46 | R2 | `POST /api/vision` sends a screenshot to gemma4 as a base64 data URI (no `reasoning_effort`) and returns a cleaned `page_context`. `/api/brain` fills any form via `validate_page_actions`; CPGRAMS ids still go through `validate_actions`. Read-back uses the field key when there is no CPGRAMS label. | The vision model was unused, and the brain could only fill the CPGRAMS schema. |
 | 47 | R2 | Extension reads any http(s) form: **Read screen** screenshots the tab and injects `pageReader.js`, `fillAny.js`, `content.js` on demand (`<all_urls>` plus localhost:8000). Later turns reuse that screen read. Select2 is written in the page world from the service worker. No captcha, password, OTP, Aadhaar, or Submit. No key → 503, DOM field list only. | Static content scripts and a CPGRAMS-only map could not cover other .gov.in forms. |
+| 48 | R2 | Extension v2 (`docs/extension-v2-design.md`): same pipeline as the replica — MediaRecorder → 16 kHz WAV → `/api/stt` (auto) → `/api/brain` → fill → `/api/tts`. Chrome speech recognition only in Demo Mode, labelled "browser speech (Google)". Recorder copied into `extension/lib/audio.js` (no build step). | Replica parity; Load unpacked keeps working without npm. |
+| 49 | R2 | Any language end to end: template replies outside te/hi/en are built in English and translated by `sarvam-105b` (`services.localize`); every read-back value must appear unchanged or English is used. Form-intent replies always come from templates (the LLM's own fill reply is ignored). `normalize.translit` extended to all Indic blocks (shared ISCII layout, Malayalam chillu). | Users speak more than te/hi/en; fill read-backs fell back to English and Tamil names were filled in Tamil script. |
+| 50 | R2 | `POST /api/readback`: after a partly failed extension fill, a template reply that reads back only what was set and says which fields could not be set (codes `option_unavailable`, `field_not_found`, `forbidden`, `not_applied`, `page_unreachable`). No LLM except translation; no key needed. | Never speak a reply that claims a field the page refused; a second brain call would re-run the LLM and could change actions. |
+| 51 | R2 | Extension reads the page automatically (panel open, tab switch, navigation, debounced MutationObserver signature); no Read screen gate, no 8 s poll. Screenshot vision is opt-in, sensitive fields and captcha images blurred first, DOM kept on any vision error. Element registry `Map<key, Element[]>` rebuilt every read; Select2 detected at fill time. | Fewer clicks; a WeakRef to the array could be collected mid-fill; Select2 is often initialised late. |
+| 52 | R2 | Sensitive words shared by backend and extension (`backend/app/sensitive.py` ⇄ `extension/lib/sensitive.js`), names normalised (camelCase/underscores). "Pin Code"/"Pincode"/"Postal" allowed; bare PIN / mPIN / UPI PIN / ATM PIN blocked; `\botp` so "footpath" is allowed. Keep `<all_urls>`; no hosted backend; `data-talkfill-key` stamping OK (Phase 3); iframes in v2.1. | Old `\bpin\b` dropped "Pin Code" fields; old `otp` matched inside words. Decisions recorded 7 Dec 2026. |
 
 ---
 
@@ -149,6 +154,6 @@ cd backend && .venv/bin/python scripts/smoke_sarvam.py
 
 ## Revisit triggers
 
-- Live CPGRAMS renames fields or drops Select2 → update `extension/mapping.js` + `fillLive.js`  
+- Live CPGRAMS renames fields or drops Select2 → check `extension/fillAny.js` (option aliases, Select2 detection)  
 - Smoke test shows a different route / thinking-off value for `sarvam-105b` → set `SARVAM_LLM_PATH` / `SARVAM_LLM_REASONING_EFFORT` (no code change)  
 - Judges’ Docker host has no Compose v2 → document `docker-compose` alias in README  

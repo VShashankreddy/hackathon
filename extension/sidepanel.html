@@ -9,56 +9,89 @@
     <header>
       <h1>TalkFill</h1>
       <p class="sub">
-        TalkFill reads this screen, answers from what is visible, and fills the form. Captcha and
-        Submit stay with the user.
+        Speak in any Indian language — TalkFill detects it, fills this form, and answers from this
+        page in the same language. Captcha and Submit stay with you.
       </p>
     </header>
 
+    <!-- One line that always says what TalkFill is waiting for. -->
     <section class="card" id="statusCard">
-      <div id="backendStatus">Checking backend…</div>
-      <div id="pageStatus" class="status muted">Open any http or https page, then Read screen.</div>
-      <button type="button" id="btnRead" class="primary">Read screen</button>
+      <div id="status" class="status muted">Starting…</div>
+      <div id="pageInfo" class="status muted"></div>
+      <div id="demoBanner" class="banner warn" hidden>
+        No Sarvam key — Demo Mode: browser speech (Google) + rule parser. Replies outside Telugu,
+        Hindi and English stay in English.
+      </div>
     </section>
 
-    <section class="card">
-      <label for="lang">Language</label>
-      <select id="lang">
-        <option value="te-IN">Telugu (te-IN)</option>
-        <option value="hi-IN" selected>Hindi / Hinglish (hi-IN)</option>
-        <option value="en-IN">English (en-IN)</option>
-      </select>
+    <!-- Shown instead of the mic until Chrome has granted the microphone. -->
+    <section class="card" id="micCard" hidden>
+      <h2>Allow microphone</h2>
+      <p class="muted" id="micCardText">
+        Chrome needs your permission once. A tab opens; click "Allow microphone", allow the prompt,
+        and you'll be brought back here.
+      </p>
+      <button type="button" id="btnMicPerm" class="primary">Allow microphone</button>
+    </section>
 
-      <button type="button" id="btnMicPerm">Mic permission</button>
+    <section class="card" id="talkCard">
+      <label for="lang">Language</label>
+      <select id="lang"></select>
+      <p id="langNote" class="caption"></p>
 
       <button type="button" id="btnMic" class="mic" disabled>Hold to speak</button>
+      <p id="micReason" class="caption"></p>
+      <div id="level" class="level"><span></span></div>
       <p id="interim" class="interim" aria-live="polite"></p>
+      <p class="caption">Space = hold to talk (when this panel is focused) · <span id="shortcut">Alt+Shift+T</span> = start/stop from anywhere</p>
 
-      <label for="typed">Or type a turn</label>
-      <textarea
-        id="typed"
-        rows="3"
-        disabled
-        placeholder="Ask about this screen, or say what to fill."
-      ></textarea>
-      <button type="button" id="btnSend" disabled>Send</button>
+      <label for="typed">Or type</label>
+      <textarea id="typed" rows="3" disabled placeholder="Ask about this page, or say what to fill."></textarea>
+      <div class="row">
+        <button type="button" id="btnSend" disabled>Send</button>
+        <button type="button" id="btnReview" disabled>Review</button>
+      </div>
+      <p id="textReason" class="caption"></p>
     </section>
 
     <section class="card">
-      <h2>Conversation</h2>
-      <p id="threadEmpty" class="muted">Nothing yet. Read the screen, then speak or type.</p>
+      <div class="row head">
+        <h2>Conversation</h2>
+        <button type="button" id="btnClear" class="small">Clear</button>
+      </div>
+      <p id="threadEmpty" class="muted">Nothing yet. Hold the button and speak.</p>
       <ol id="thread" class="thread" aria-live="polite"></ol>
+      <p id="doneHint" class="status ok" hidden>
+        All required fields are filled. Check them, type the captcha yourself and press Submit.
+      </p>
     </section>
 
-    <section class="card">
-      <h2>Debug</h2>
-      <pre id="log" class="log">Read the screen to start.</pre>
-    </section>
+    <details class="card">
+      <summary>Settings</summary>
+      <label for="apiBase">Backend URL</label>
+      <input id="apiBase" type="url" placeholder="http://localhost:8000" />
+      <label class="check"><input id="useVision" type="checkbox" /> Also send a screenshot to vision
+        (sensitive fields are blurred first; needs the Sarvam key)</label>
+      <button type="button" id="btnSaveSettings">Save</button>
+      <p id="settingsStatus" class="caption"></p>
+    </details>
 
-    <footer>
-      Backend: <code id="apiBase">http://localhost:8000</code>
-      · CAPTCHA &amp; Submit stay human
-    </footer>
+    <details class="card">
+      <summary>Debug</summary>
+      <div class="row">
+        <button type="button" id="btnReread" class="small">↻ Re-read page</button>
+        <button type="button" id="btnCopyCtx" class="small">Copy page context</button>
+      </div>
+      <label for="samples">Samples (typed turn)</label>
+      <select id="samples"><option value="">— pick a sample —</option></select>
+      <pre id="log" class="log">No turns yet.</pre>
+    </details>
 
+    <footer>Backend: <code id="apiBaseShown">http://localhost:8000</code> · CAPTCHA &amp; Submit stay human</footer>
+
+    <script src="lib/languages.js"></script>
+    <script src="lib/audio.js"></script>
+    <script src="lib/speech.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

@@ -1,191 +1,89 @@
 /**
- * Side panel: Read screen → /api/vision, then a conversation on that page context.
- * Speech-to-text is Chrome's Web Speech API. Replies use /api/tts, then the browser voice.
- * Scripts are injected into the active tab (pageReader.js, fillAny.js, content.js).
+ * TalkFill side panel (v2). Same pipeline as the replica site, on any http(s) form:
+ *
+ *   hold mic → MediaRecorder → 16 kHz WAV → POST /api/stt (language auto: any language Sarvam detects)
+ *   → read the live page (in parallel) → POST /api/brain → fill the page (TF_APPLY)
+ *   → if any field failed: POST /api/readback for an honest reply
+ *   → POST /api/tts (Bulbul) → play; browser voice if TTS is unavailable.
+ *
+ * The page is read automatically (panel open, tab switch, navigation, page changes);
+ * there is no "Read screen" step. Screenshot + vision is an opt-in setting.
+ * No Sarvam key → Demo Mode: browser speech (Google) + rule parser + browser voice.
+ * Never clicks Submit; never fills captcha / password / OTP / PIN / Aadhaar.
  */
-const API_BASE = "http://localhost:8000";
-const $ = (id) => document.getElementById(id);
+const L = self.TalkFillLanguages;
+const A = self.TalkFillAudio;
+const SP = self.TalkFillSpeech;
 
-const state = {
-  busy: false,
-  ready: false,
-  recognition: null,
-  audio: null,
-  history: [],
-  pageContext: null,
-  readTabId: null,
-  readUrl: "",
-  statusText: "",
-  statusClass: "muted",
+const DEFAULT_API = "http://localhost:8000";
+const MAX_RECORD_MS = 25000;
+const COUNTDOWN_FROM_MS = 20000;
+const MIN_AUDIO_MS = 400;
+const LOW_CONFIDENCE = 0.6;
+const HEALTH_RETRY_MS = 5000;
+const INJECT_FILES = ["lib/sensitive.js", "pageReader.js", "fillAny.js", "content.js"];
+const STEP_LABEL = {
+  recording: "Listening…",
+  transcribing: "Transcribing…",
+  understanding: "Understanding…",
+  filling: "Filling…",
+  speaking: "Speaking…",
 };
 
-let lastGate = "";
+const $ = (id) => document.getElementById(id);
 
-function log(text) {
-  $("log").textContent = text;
+const st = {
+  apiBase: DEFAULT_API,
+  useVision: false,
+  langChoice: "auto",
+  backend: "checking", // checking | ok | down
+  backendError: "",
+  keySet: false,
+  languages: L.LANGUAGES,
+  mic: "unknown", // unknown | prompt | granted | denied
+  windowId: null,
+  tab: null,
+  restricted: "",
+  page: null, // {tabId, url, title, ctx, form_state, rev}
+  reading: false,
+  readError: "",
+  vision: null, // {tabId, url, ctx}
+  step: "", // "" | recording | transcribing | understanding | filling | speaking
+  session: null,
+  recTrigger: "",
+  recordTimer: 0,
+  countdownTimer: 0,
+  lastLang: null,
+  lastDetected: null,
+  history: [],
+  audio: null,
+  rereadQueued: false,
+  healthTimer: 0,
+  readTimer: 0,
+  turnId: 0,
+};
+
+// ------------------------------------------------------------------ small helpers
+
+function apiUrl(path) {
+  return `${st.apiBase}${path}`;
 }
 
-function showPageStatus(kind, text) {
-  const el = $("pageStatus");
-  el.className = `status ${kind || "muted"}`;
-  el.textContent = text;
-}
-
-function setBackend(kind, text) {
-  const el = $("backendStatus");
-  el.replaceChildren();
-  const mark = document.createElement("span");
-  mark.className = kind;
-  mark.textContent = kind === "ok" ? "Backend OK" : "Backend down";
-  el.append(mark, document.createTextNode(` — ${text}`));
-}
-
-function setControls() {
-  const talk = state.ready && !state.busy;
-  $("btnMic").disabled = !talk;
-  $("typed").disabled = !talk;
-  $("btnSend").disabled = !talk;
-  $("btnRead").disabled = state.busy;
-}
-
-function clip(text, n = 140) {
-  const flat = String(text || "").replace(/\s+/g, " ").trim();
-  if (!flat) return "(no page text)";
-  if (flat.length <= n) return flat;
-  return `${flat.slice(0, n).trimEnd()}…`;
-}
-
-function restrictedReason(url) {
-  if (!url) return "No active tab. Open an http or https page, then Read screen.";
-  if (url.startsWith("chrome-extension://")) {
-    return "This is an extension page. Open an http or https form, then Read screen.";
+async function fetchJson(path, init = {}, timeoutMs = 30000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetch(apiUrl(path), { ...init, signal: ctrl.signal });
+  } catch (e) {
+    const err = new Error(e.name === "AbortError" ? `${path}: timed out` : `${path}: backend unreachable`);
+    err.network = true;
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  if (url.startsWith("chrome://") || url.startsWith("chrome-untrusted://")) {
-    return "TalkFill can't read a chrome:// page. Open an http or https form, then Read screen.";
-  }
-  if (!/^https?:\/\//i.test(url)) {
-    return "TalkFill reads http and https pages. Open a form, then Read screen.";
-  }
-  return "";
-}
-
-function sameScreen(tab) {
-  return !!(
-    state.pageContext &&
-    tab &&
-    tab.id === state.readTabId &&
-    tab.url === state.readUrl &&
-    !restrictedReason(tab.url)
-  );
-}
-
-function normalizeContext(ctx) {
-  return {
-    url: ctx?.url ? String(ctx.url) : "",
-    title: ctx?.title ? String(ctx.title) : "",
-    text: ctx?.text ? String(ctx.text) : "",
-    fields: Array.isArray(ctx?.fields) ? ctx.fields : [],
-  };
-}
-
-/** Keep stored text, keys, labels, and options. Replace values from the live form. */
-function overlayValues(stored, formState, freshFields) {
-  const byKey = new Map();
-  for (const field of freshFields || []) {
-    if (field && field.key != null) byKey.set(String(field.key), field);
-  }
-  const form =
-    formState && typeof formState === "object" && !Array.isArray(formState) ? formState : null;
-  return {
-    url: stored.url,
-    title: stored.title,
-    text: stored.text,
-    fields: (stored.fields || [])
-      .filter((field) => field && field.key != null)
-      .map((field) => {
-        let value = field.value ?? "";
-        if (form && Object.prototype.hasOwnProperty.call(form, field.key)) {
-          value = form[field.key] ?? "";
-        } else if (byKey.has(String(field.key))) {
-          const freshValue = byKey.get(String(field.key)).value;
-          if (freshValue !== undefined) value = freshValue ?? "";
-        }
-        return {
-          ...field,
-          key: field.key,
-          label: field.label,
-          type: field.type,
-          required: field.required,
-          options: field.options,
-          value,
-        };
-      }),
-  };
-}
-
-function valuesAfterFill(applied) {
-  if (!applied?.ok) return null;
-  const form = applied.form_state;
-  if (form && typeof form === "object" && !Array.isArray(form) && Object.keys(form).length) {
-    return form;
-  }
-  const written = {};
-  for (const row of applied.results || []) {
-    if (row?.ok && row.field != null) written[row.field] = row.value ?? "";
-  }
-  return Object.keys(written).length ? written : null;
-}
-
-function plainFormState(read) {
-  const form = read?.form_state;
-  if (form && typeof form === "object" && !Array.isArray(form)) return form;
-  const out = {};
-  for (const field of read?.fields || []) {
-    if (field && field.key != null) out[field.key] = field.value ?? "";
-  }
-  return out;
-}
-
-function errorText(payload, status) {
-  if (!payload) return `HTTP ${status}`;
-  if (typeof payload.error === "string" && payload.error) return payload.error;
-  if (typeof payload.detail === "string" && payload.detail) return payload.detail;
-  if (payload.detail != null) {
-    try {
-      return JSON.stringify(payload.detail);
-    } catch {
-      /* fall through */
-    }
-  }
-  return `HTTP ${status}`;
-}
-
-function dataUrlToBlob(dataUrl) {
-  const comma = String(dataUrl || "").indexOf(",");
-  if (comma < 0) throw new Error("Screen capture did not return an image.");
-  const header = dataUrl.slice(0, comma);
-  const b64 = dataUrl.slice(comma + 1).replace(/\s/g, "");
-  const mime = (header.match(/^data:([^;,]+)/i) || [])[1] || "image/jpeg";
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
-
-async function apiHealth() {
-  const res = await fetch(`${API_BASE}/api/health`);
-  if (!res.ok) throw new Error(`health HTTP ${res.status}`);
-  return res.json();
-}
-
-async function postJson(path, body) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  let payload = null;
   const raw = await res.text();
+  let payload = null;
   if (raw) {
     try {
       payload = JSON.parse(raw);
@@ -194,484 +92,895 @@ async function postJson(path, body) {
     }
   }
   if (!res.ok) {
-    const err = new Error(`${path}: ${errorText(payload, res.status)}`);
+    const code = payload && typeof payload.error === "string" ? payload.error : "";
+    const detail = code || (payload && payload.detail ? JSON.stringify(payload.detail) : `HTTP ${res.status}`);
+    const err = new Error(`${path}: ${detail}`);
     err.status = res.status;
+    err.code = code;
     throw err;
   }
   return payload || {};
 }
 
-async function postVision(blob, url, title, dom) {
-  const body = new FormData();
-  body.append("image", blob, "screen.jpg");
-  body.append("url", url || "");
-  body.append("title", title || "");
-  body.append("dom", JSON.stringify({ text: dom.text || "", fields: dom.fields || [] }));
-  const res = await fetch(`${API_BASE}/api/vision`, { method: "POST", body });
-  let payload = null;
-  const raw = await res.text();
-  if (raw) {
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      payload = { error: raw.slice(0, 300) };
-    }
+function postJson(path, body, timeoutMs) {
+  return fetchJson(
+    path,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    timeoutMs,
+  );
+}
+
+function restrictedReason(url) {
+  if (!url) return "Open an http or https page with a form.";
+  if (/^https?:\/\//i.test(url)) return "";
+  if (url.startsWith("chrome://") || url.startsWith("chrome-untrusted://") || url.startsWith("chrome-extension://")) {
+    return "This is a Chrome page. Open an http or https page with a form.";
   }
-  return { status: res.status, payload };
+  return "TalkFill reads http and https pages. Open a form.";
 }
 
-function isWebPage(url) {
-  return /^https?:\/\//i.test(url || "");
+function langName(code) {
+  return L.nameOf(code, st.languages);
 }
 
-/** The form tab, not the side panel, the mic-permission tab, or chrome://extensions. */
-async function activeTab() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  const pages = tabs.filter((t) => isWebPage(t.url));
-  const activePage = pages.find((t) => t.active);
-  if (activePage) return activePage;
-  pages.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
-  if (pages[0]) return pages[0];
-  return tabs.find((t) => t.active) || tabs[0] || null;
+function log(lines) {
+  $("log").textContent = Array.isArray(lines) ? lines.join("\n") : String(lines);
 }
 
-// Inject once per tab. Re-inject only after the page stops answering (navigation).
-const injectedTabs = new Set();
+// ------------------------------------------------------------------ settings
+
+async function loadSettings() {
+  const s = await chrome.storage.local.get({ apiBase: DEFAULT_API, useVision: false, langChoice: "auto" });
+  st.apiBase = String(s.apiBase || DEFAULT_API).replace(/\/+$/, "");
+  st.useVision = !!s.useVision;
+  st.langChoice = s.langChoice || "auto";
+  $("apiBase").value = st.apiBase;
+  $("useVision").checked = st.useVision;
+  $("apiBaseShown").textContent = st.apiBase;
+}
+
+async function saveSettings() {
+  const raw = $("apiBase").value.trim() || DEFAULT_API;
+  if (!/^https?:\/\/[^/]+/i.test(raw)) {
+    $("settingsStatus").textContent = "Backend URL must start with http:// or https://";
+    return;
+  }
+  st.apiBase = raw.replace(/\/+$/, "");
+  st.useVision = $("useVision").checked;
+  await chrome.storage.local.set({ apiBase: st.apiBase, useVision: st.useVision });
+  $("apiBaseShown").textContent = st.apiBase;
+  $("settingsStatus").textContent = "Saved. Checking backend…";
+  await checkHealth();
+  $("settingsStatus").textContent = st.backend === "ok" ? "Saved. Backend OK." : `Saved. ${st.backendError}`;
+}
+
+// ------------------------------------------------------------------ backend + mic checks
+
+async function checkHealth() {
+  clearTimeout(st.healthTimer);
+  try {
+    const h = await fetchJson("/api/health", {}, 4000);
+    st.backend = "ok";
+    st.backendError = "";
+    st.keySet = !!h.sarvam_key_set;
+    if (Array.isArray(h.languages) && h.languages.length) st.languages = h.languages;
+  } catch (e) {
+    st.backend = "down";
+    st.backendError = `Backend not reachable at ${st.apiBase}. Start it or change it in Settings.`;
+    st.healthTimer = setTimeout(checkHealth, HEALTH_RETRY_MS);
+  }
+  renderLanguages();
+  render();
+}
+
+let micStatus = null;
+
+async function checkMic() {
+  try {
+    if (!micStatus) {
+      micStatus = await navigator.permissions.query({ name: "microphone" });
+      micStatus.onchange = () => {
+        st.mic = micStatus.state;
+        render();
+      };
+    }
+    st.mic = micStatus.state;
+  } catch {
+    st.mic = st.mic === "granted" ? "granted" : "prompt";
+  }
+  render();
+}
+
+// ------------------------------------------------------------------ the form tab
 
 async function deliver(tabId, message) {
   try {
     return await chrome.tabs.sendMessage(tabId, message);
-  } catch (e) {
-    const err = new Error(e?.message || "Could not reach the page");
-    err.unreachable = true;
-    throw err;
+  } catch {
+    return undefined; // no receiver yet
   }
 }
 
-async function inject(tabId) {
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ["pageReader.js", "fillAny.js", "content.js"],
-  });
-  injectedTabs.add(tabId);
-}
-
+/** Send to the tab's content script, injecting it first if nothing answers. */
 async function sendToTab(tabId, message) {
-  if (injectedTabs.has(tabId)) {
-    try {
-      const res = await deliver(tabId, message);
-      if (res) return res;
-      throw new Error("Page script did not respond. Refresh the tab and try again.");
-    } catch (e) {
-      if (!e.unreachable) throw e;
-      injectedTabs.delete(tabId);
-    }
-  }
+  let res = await deliver(tabId, message);
+  if (res !== undefined) return res;
+  await chrome.scripting.executeScript({ target: { tabId }, files: INJECT_FILES });
+  res = await deliver(tabId, message);
+  if (res === undefined) throw new Error("The page did not answer. Refresh the tab and try again.");
+  return res;
+}
 
-  try {
-    const existing = await deliver(tabId, message);
-    if (existing) {
-      injectedTabs.add(tabId);
-      return existing;
-    }
-  } catch (e) {
-    if (!e.unreachable) throw e;
-  }
+function toContext(read) {
+  return {
+    url: read.url || "",
+    title: read.title || "",
+    text: read.text || "",
+    fields: Array.isArray(read.fields) ? read.fields : [],
+    source: "dom",
+  };
+}
 
-  await inject(tabId);
+/** Labels / text from the optional vision read, values from the live DOM. */
+function withVision(ctx) {
+  const v = st.vision;
+  if (!v || v.tabId !== st.tab?.id || v.url !== ctx.url) return ctx;
+  const byKey = new Map((v.ctx.fields || []).map((f) => [String(f.key), f]));
+  return {
+    ...ctx,
+    text: v.ctx.text || ctx.text,
+    source: "dom+vision",
+    fields: ctx.fields.map((f) => {
+      const seen = byKey.get(String(f.key));
+      if (!seen) return f;
+      return {
+        ...f,
+        label: seen.label || f.label,
+        options: f.options && f.options.length ? f.options : seen.options || [],
+        notes: seen.notes || "",
+      };
+    }),
+  };
+}
+
+async function freshRead(tabId) {
+  const read = await sendToTab(tabId, { type: "TF_READ" });
+  if (!read || !read.ok) throw new Error((read && read.error) || "Could not read the page");
+  return {
+    tabId,
+    url: read.url,
+    title: read.title,
+    ctx: toContext(read),
+    form_state: read.form_state || {},
+    rev: read.rev || 0,
+  };
+}
+
+function busy() {
+  return !!st.step && st.step !== "speaking";
+}
+
+function scheduleRead(delay = 250) {
+  clearTimeout(st.readTimer);
+  st.readTimer = setTimeout(readPage, delay);
+}
+
+async function readPage() {
+  const tab = st.tab;
+  if (!tab || st.restricted) return;
+  if (busy()) {
+    st.rereadQueued = true;
+    return;
+  }
+  st.reading = true;
+  render();
   try {
-    const res = await deliver(tabId, message);
-    if (!res) throw new Error("Page script did not respond. Refresh the tab and try again.");
-    return res;
+    const page = await freshRead(tab.id);
+    if (st.tab?.id !== tab.id) return; // switched tabs meanwhile
+    const changed = !st.page || st.page.url !== page.url || st.page.rev !== page.rev;
+    st.page = page;
+    st.readError = "";
+    if (changed && st.useVision && st.keySet) void runVision(tab, page);
   } catch (e) {
-    if (e.unreachable) {
-      injectedTabs.delete(tabId);
-      throw new Error("Page script did not respond. Refresh the tab and try again.");
-    }
-    throw e;
+    st.readError = e.message;
+  } finally {
+    st.reading = false;
+    render();
   }
 }
+
+async function trackActiveTab() {
+  if (st.windowId == null) return;
+  const [tab] = await chrome.tabs.query({ active: true, windowId: st.windowId });
+  const sameTab = tab && st.tab && tab.id === st.tab.id;
+  st.tab = tab || null;
+  st.restricted = restrictedReason(tab && tab.url);
+  if (!sameTab) {
+    st.page = null;
+    st.readError = "";
+    $("doneHint").hidden = true;
+  }
+  render();
+  if (!st.restricted) scheduleRead(0);
+}
+
+// ------------------------------------------------------------------ optional screenshot → vision
+
+async function runVision(tab, page) {
+  try {
+    await sendToTab(tab.id, { type: "TF_BLUR_SENSITIVE", on: true });
+    let dataUrl;
+    try {
+      await new Promise((r) => setTimeout(r, 150)); // let the blur paint
+      dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 65 });
+    } finally {
+      await sendToTab(tab.id, { type: "TF_BLUR_SENSITIVE", on: false }).catch(() => {});
+    }
+    const blob = await (await fetch(dataUrl)).blob();
+    const body = new FormData();
+    body.append("image", blob, "screen.jpg");
+    body.append("url", page.url || "");
+    body.append("title", page.title || "");
+    body.append("dom", JSON.stringify({ text: page.ctx.text, fields: page.ctx.fields }));
+    const out = await fetchJson("/api/vision", { method: "POST", body }, 70000);
+    if (out && out.page_context) st.vision = { tabId: tab.id, url: page.url, ctx: out.page_context };
+  } catch (e) {
+    // Any vision error: keep the DOM read.
+    st.vision = null;
+    log(`vision skipped: ${e.message} — using the page's HTML only`);
+  }
+}
+
+// ------------------------------------------------------------------ audio out
 
 function stopAudio() {
-  if (state.audio) state.audio.pause();
-  state.audio = null;
-  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  if (st.audio) {
+    st.audio.pause();
+    st.audio = null;
+  }
+  SP.stopSpeaking();
 }
 
-async function speakReply(text, lang) {
+function playWav(b64) {
+  return new Promise((resolve) => {
+    const a = new Audio(`data:audio/wav;base64,${b64}`);
+    st.audio = a;
+    a.onended = () => resolve(true);
+    a.onpause = () => resolve(true);
+    a.onerror = () => resolve(false);
+    a.play().catch(() => resolve(false));
+  });
+}
+
+/** Bulbul when the key is set, else (or on failure) the browser voice. Returns what spoke. */
+async function speakReply(text, lang, timings) {
   if (!text) return "none";
+  if (st.keySet) {
+    const t = performance.now();
+    try {
+      const out = await postJson("/api/tts", { text, language: lang }, 30000);
+      timings.tts = Math.round(performance.now() - t);
+      if (out.audio_b64 && (await playWav(out.audio_b64))) return out.model || "tts";
+    } catch (e) {
+      if (e.code === "sarvam_key_not_set") setDemo();
+    }
+  }
+  const r = await SP.speak(text, lang);
+  return r.voice ? "browser voice" : `browser voice (no ${langName(lang)} voice installed)`;
+}
+
+// ------------------------------------------------------------------ recording
+
+function canTalk() {
+  return st.backend === "ok" && !!st.tab && !st.restricted && !(st.reading && !st.page) && !busy();
+}
+
+function micReady() {
+  if (st.mic !== "granted") return false;
+  return st.keySet ? A.recorderSupported() : SP.recognitionSupported();
+}
+
+function setLevel(level) {
+  $("level").firstElementChild.style.width = `${Math.round(level * 100)}%`;
+}
+
+function demoLang() {
+  return st.langChoice !== "auto" ? st.langChoice : st.lastLang || "hi-IN";
+}
+
+function startRecording(trigger) {
+  if (st.step === "recording") return;
+  if (!canTalk() || !micReady()) return;
   stopAudio();
-  try {
-    const spoken = await postJson("/api/tts", { text, language: lang });
-    if (!spoken.audio_b64) throw new Error("no audio");
-    const audio = new Audio(`data:audio/wav;base64,${spoken.audio_b64}`);
-    state.audio = audio;
-    await audio.play();
-    return spoken.model || "tts";
-  } catch {
-    speak(text, lang);
-    return "browser voice";
+  st.step = "recording";
+  st.recTrigger = trigger;
+  $("interim").textContent = "Listening…";
+  const startedAt = Date.now();
+  if (st.keySet) {
+    const session = A.startRecording(setLevel);
+    st.session = { kind: "sarvam", session };
+    session.ready.catch((e) => {
+      if (st.session && st.session.session === session) {
+        clearRecordingTimers();
+        st.session = null;
+        st.step = "";
+        $("interim").textContent = e.message;
+        if (e.name === "NotAllowedError") st.mic = "prompt";
+        void checkMic();
+        render();
+      }
+    });
+  } else {
+    const lang = demoLang();
+    try {
+      const l = SP.listen(lang, (t) => {
+        $("interim").textContent = t || "Listening…";
+      });
+      st.session = { kind: "browser", l, lang };
+    } catch (e) {
+      st.step = "";
+      $("interim").textContent = `Browser speech failed: ${e.message}`;
+      render();
+      return;
+    }
+  }
+  st.recordTimer = setTimeout(() => void stopRecording("cap"), MAX_RECORD_MS);
+  st.countdownTimer = setInterval(() => {
+    const left = MAX_RECORD_MS - (Date.now() - startedAt);
+    if (left <= MAX_RECORD_MS - COUNTDOWN_FROM_MS) $("btnMic").textContent = `Listening… ${Math.ceil(left / 1000)}`;
+  }, 250);
+  render();
+}
+
+function clearRecordingTimers() {
+  clearTimeout(st.recordTimer);
+  clearInterval(st.countdownTimer);
+  st.recordTimer = 0;
+  st.countdownTimer = 0;
+}
+
+async function stopRecording(reason) {
+  if (st.step !== "recording" || !st.session) return;
+  clearRecordingTimers();
+  const s = st.session;
+  st.session = null;
+  st.recTrigger = "";
+  setLevel(0);
+  const capNote = "Stopped at 25 seconds — sending what I heard. Hold again to add more.";
+  if (s.kind === "sarvam") {
+    st.step = "transcribing";
+    render();
+    const rec = await s.session.stop();
+    st.step = "";
+    if (!rec || rec.durationMs < MIN_AUDIO_MS) {
+      $("interim").textContent = "Didn't catch anything — hold the button while you speak.";
+      render();
+      return;
+    }
+    $("interim").textContent = reason === "cap" ? capNote : "";
+    await runTurn({ blob: rec.blob });
+  } else {
+    s.l.stop();
+    let text = "";
+    try {
+      text = await s.l.done;
+    } catch (e) {
+      st.step = "";
+      $("interim").textContent = `Browser speech error: ${e.message}`;
+      if (e.message === "not-allowed") void checkMic();
+      render();
+      return;
+    }
+    st.step = "";
+    if (!text) {
+      $("interim").textContent = "Didn't catch anything — hold the button while you speak.";
+      render();
+      return;
+    }
+    if (reason === "cap") $("interim").textContent = capNote;
+    await runTurn({ text, lang: s.lang });
   }
 }
 
-function speak(text, lang) {
-  if (!text || !window.speechSynthesis) return;
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = lang || "hi-IN";
-  window.speechSynthesis.speak(utterance);
+function toggleRecording() {
+  if (st.step === "recording") void stopRecording("toggle");
+  else startRecording("command");
 }
 
-function appendConversation(userText, replyText) {
+// ------------------------------------------------------------------ one turn
+
+function pickLanguage(detected, probability) {
+  if (st.langChoice !== "auto") return st.langChoice;
+  if (!detected || detected === "unknown") return st.lastLang || "auto";
+  if (probability != null && probability < LOW_CONFIDENCE && st.lastLang) return st.lastLang;
+  return detected;
+}
+
+/**
+ * Typed text in Auto: let the backend detect the language from the script.
+ * Only a very short Latin-only reply ("ok", "haan", "yes") keeps the previous
+ * turn's language, because there is nothing to detect from.
+ */
+function typedLanguage(text) {
+  const latinOnly = !/[^\u0000-ɏ\s\d.,!?'"-]/.test(text);
+  const short = text.split(/\s+/).filter(Boolean).length <= 3;
+  if (latinOnly && short && st.lastLang) return st.lastLang;
+  return "auto";
+}
+
+function setDemo() {
+  st.keySet = false;
+  renderLanguages();
+  render();
+}
+
+async function postStt(blob) {
+  const fd = new FormData();
+  fd.append("audio", blob, "speech.wav");
+  fd.append("language", st.langChoice === "auto" ? "auto" : st.langChoice);
+  const stateField = (st.page?.ctx.fields || []).find((f) => /state/i.test(`${f.key} ${f.label}`) && f.value);
+  if (stateField) fd.append("state", stateField.value);
+  return fetchJson("/api/stt", { method: "POST", body: fd }, 30000);
+}
+
+function appendConversation(userText, reply, lang, detectedNote) {
   $("threadEmpty").hidden = true;
   const item = document.createElement("li");
   item.className = "turn";
-
-  const user = document.createElement("p");
-  user.className = "bubble user";
-  const userWho = document.createElement("span");
-  userWho.className = "who";
-  userWho.textContent = "You";
-  const userSaid = document.createElement("span");
-  userSaid.textContent = userText;
-  user.append(userWho, userSaid);
-
-  const reply = document.createElement("p");
-  reply.className = "bubble reply";
-  const replyWho = document.createElement("span");
-  replyWho.className = "who";
-  replyWho.textContent = "TalkFill";
-  const replySaid = document.createElement("span");
-  replySaid.textContent = replyText || "";
-  reply.append(replyWho, replySaid);
-
-  item.append(user, reply);
-  const list = $("thread");
-  list.append(item);
+  const bubble = (cls, who, text) => {
+    const p = document.createElement("p");
+    p.className = `bubble ${cls}`;
+    const w = document.createElement("span");
+    w.className = "who";
+    w.textContent = who;
+    const t = document.createElement("span");
+    t.textContent = text;
+    p.append(w, t);
+    return p;
+  };
+  item.append(
+    bubble("user", detectedNote ? `You · ${detectedNote}` : "You", userText),
+    bubble("reply", `TalkFill · ${langName(lang)}`, reply || ""),
+  );
+  $("thread").append(item);
   item.scrollIntoView({ block: "nearest" });
 }
 
-function fillDebug(intent, actions, applied, applyError) {
-  if (!actions.length || ((intent === "question" || intent === "clarify") && actions.length === 0)) {
-    return "fill: not applied";
-  }
-  if (!applied) return `fill error: ${applyError || "apply failed"}`;
-  if (!applied.ok) return `fill error: ${applyError || applied.error || "apply failed"}`;
-  const results = Array.isArray(applied.results) ? applied.results : [];
-  if (!results.length) return "fill: ok";
-  const lines = results.map((row) => `  ${row.field}: ${row.ok ? "ok" : row.error || "failed"}`);
-  return ["fill:", ...lines].join("\n");
-}
-
-async function refreshBackend() {
+/** The page refused some writes: ask the backend for a reply that says so. */
+async function reconcile(turn, actions, applied, page, timings, notes) {
+  const results = applied && applied.ok && Array.isArray(applied.results) ? applied.results : null;
+  const byField = new Map(actions.map((a) => [String(a.field), a]));
+  const failed = results
+    ? results.filter((r) => !r.ok).map((r) => ({ field: r.field, value: String(byField.get(r.field)?.value ?? r.value ?? ""), code: r.code || "not_applied" }))
+    : actions.map((a) => ({ field: String(a.field), value: String(a.value ?? ""), code: "page_unreachable" }));
+  if (!failed.length) return null;
+  const ok = results
+    ? results.filter((r) => r.ok).map((r) => {
+        const a = byField.get(r.field) || {};
+        return { field: r.field, op: a.op === "clear" ? "clear" : "set", value: a.op === "clear" ? "" : String(r.value ?? a.value ?? "") };
+      })
+    : [];
+  const t = performance.now();
   try {
-    const health = await apiHealth();
-    const llm = health.models?.llm || "?";
-    const detail = health.sarvam_key_set
-      ? `Sarvam key set · LLM ${llm}`
-      : `no Sarvam key · screen vision is off · LLM ${llm}`;
-    setBackend("ok", detail);
+    const out = await postJson(
+      "/api/readback",
+      {
+        language: turn.language,
+        intent: turn.intent,
+        page_context: page.ctx,
+        form_state: (applied && applied.form_state) || page.form_state,
+        applied: ok,
+        failed,
+        rejected: turn.rejected || [],
+      },
+      15000,
+    );
+    timings.readback = Math.round(performance.now() - t);
+    notes.push(...(out.notes || []));
+    return { text: out.reply_text, source: `readback:${out.reply_source}`, missing: out.missing_required, failed };
   } catch (e) {
-    setBackend("err", `start the backend on :8000 (${e.message})`);
+    notes.push(`readback failed: ${e.message}`);
+    return { text: L.phrase(L.FILL_FAILED, turn.language), source: "local", missing: null, failed };
   }
 }
 
-async function refreshGate() {
-  if (state.busy) return;
-  const tab = await activeTab();
-  if (state.busy) return;
-  const blocked = restrictedReason(tab?.url);
-  let gate = "empty";
-  if (blocked) gate = "blocked";
-  else if (sameScreen(tab)) gate = "ready";
-  else if (state.pageContext) gate = "other";
-  state.ready = gate === "ready";
-  if (gate !== lastGate) {
-    if (gate === "blocked") showPageStatus("warn", blocked);
-    else if (gate === "other") showPageStatus("warn", "Read screen to use this tab.");
-    else if (gate === "empty") showPageStatus("muted", "Open any http or https page, then Read screen.");
-    else if (state.statusText) showPageStatus(state.statusClass || "ok", state.statusText);
-    lastGate = gate;
-  }
-  setControls();
-}
-
-async function refreshStatus() {
-  await refreshBackend();
-  await refreshGate();
-}
-
-function summarize(source, ctx, note) {
-  const count = ctx.fields.length;
-  const noun = count === 1 ? "field" : "fields";
-  const where = source === "vision" ? "Vision" : "DOM only";
-  const lines = [`${where} · ${count} ${noun}`];
-  if (note) lines.push(note);
-  lines.push(clip(ctx.text, 140));
-  return lines.join("\n");
-}
-
-async function readScreen() {
-  if (state.busy) return;
-  state.busy = true;
-  setControls();
-  $("btnRead").textContent = "Reading…";
-  try {
-    const tab = await activeTab();
-    if (!tab?.id) throw new Error("No active tab. Open an http or https page, then Read screen.");
-    const blocked = restrictedReason(tab.url);
-    if (blocked) {
-      state.ready = false;
-      lastGate = "blocked";
-      showPageStatus("warn", blocked);
-      log(blocked);
-      return;
-    }
-
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
-      format: "jpeg",
-      quality: 65,
-    });
-    const blob = dataUrlToBlob(dataUrl);
-    const read = await sendToTab(tab.id, { type: "TALKFILL_READ_PAGE" });
-    if (!read?.ok) throw new Error(read?.error || "Could not read the page");
-
-    const url = read.url || tab.url || "";
-    const title = read.title || tab.title || "";
-    const dom = {
-      text: read.text || "",
-      fields: Array.isArray(read.fields) ? read.fields : [],
-    };
-    const vision = await postVision(blob, url, title, dom);
-
-    let source = "vision";
-    let ctx;
-    let note = "";
-    if (vision.status === 503 && vision.payload?.error === "sarvam_key_not_set") {
-      source = "dom";
-      note = "Vision needs the Sarvam key. This read only has the field list, so answers and fills on an unfamiliar form need the key.";
-      ctx = normalizeContext({ url, title, text: dom.text, fields: dom.fields });
-    } else if (vision.status !== 200) {
-      throw new Error(`Vision: ${errorText(vision.payload, vision.status)}`);
-    } else if (!vision.payload?.page_context) {
-      throw new Error("Vision returned no page context.");
-    } else {
-      ctx = normalizeContext(vision.payload.page_context);
-    }
-
-    state.pageContext = ctx;
-    state.readTabId = tab.id;
-    state.readUrl = tab.url || "";
-    state.ready = true;
-    state.statusClass = source === "vision" ? "ok" : "warn";
-    state.statusText = summarize(source, ctx, note);
-    lastGate = "ready";
-    showPageStatus(state.statusClass, state.statusText);
-
-    const lines = [
-      `source: ${source === "vision" ? "vision" : "DOM only"}`,
-      source === "vision"
-        ? `engine: ${vision.payload.engine || "?"} (${vision.payload.model || "?"})`
-        : "vision: sarvam_key_not_set",
-      `fields: ${ctx.fields.length}`,
-      `url: ${ctx.url}`,
-    ];
-    if (note) lines.push(note);
-    if (vision.payload?.notes) lines.push(`notes: ${JSON.stringify(vision.payload.notes)}`);
-    log(lines.join("\n"));
-  } catch (e) {
-    const still = state.pageContext ? " The last successful read is still in use." : "";
-    showPageStatus("err", `${e.message}${still}`);
-    log(`ERROR: ${e.message}`);
-    if (state.ready && state.pageContext) lastGate = "ready";
-    else if (!state.pageContext) lastGate = "empty";
-  } finally {
-    state.busy = false;
-    $("btnRead").textContent = "Read screen";
-    setControls();
-  }
-}
-
-async function runTurn(transcript) {
-  const text = String(transcript || "").trim();
-  if (!text || state.busy) return;
-  if (text === "Listening…" || text.startsWith("STT error:")) return;
-  state.busy = true;
-  setControls();
+async function runTurn({ blob, text, lang: browserLang }) {
+  if (!canTalk()) return;
+  const tab = st.tab;
+  const timings = {};
+  const notes = [];
+  const debug = [];
+  let transcript = String(text || "").trim();
+  let language = browserLang || (st.langChoice === "auto" ? typedLanguage(transcript) : st.langChoice);
+  let detectedNote = "";
+  const myTurn = ++st.turnId;
   stopAudio();
+  st.step = blob ? "transcribing" : "understanding";
+  render();
   try {
-    const tab = await activeTab();
-    if (!sameScreen(tab)) {
-      state.ready = false;
-      const blocked = restrictedReason(tab?.url);
-      const message =
-        blocked || (state.pageContext ? "Read screen to use this tab." : "Read this screen first.");
-      showPageStatus("warn", message);
-      lastGate = blocked ? "blocked" : state.pageContext ? "other" : "empty";
-      log(message);
+    const tRead = performance.now();
+    const readP = freshRead(tab.id).then((p) => {
+      timings.read = Math.round(performance.now() - tRead);
+      return p;
+    });
+    readP.catch(() => {}); // handled below
+
+    if (blob) {
+      const t = performance.now();
+      let heard;
+      try {
+        heard = await postStt(blob);
+      } catch (e) {
+        if (e.code === "sarvam_key_not_set") {
+          setDemo();
+          $("interim").textContent = "Sarvam key not set — switched to Demo Mode (browser speech). Hold the button again.";
+          return;
+        }
+        const say = st.lastLang || (st.langChoice !== "auto" ? st.langChoice : "en-IN");
+        $("interim").textContent = `Speech-to-text failed: ${e.message}`;
+        log([`ERROR stt: ${e.message}`]);
+        void SP.speak(L.phrase(L.STT_FAILED, say), say);
+        return;
+      }
+      timings.stt = Math.round(performance.now() - t);
+      transcript = String(heard.transcript || "").trim();
+      language = pickLanguage(heard.language, heard.language_probability);
+      st.lastDetected = heard.language;
+      const prob = heard.language_probability != null ? ` (${Number(heard.language_probability).toFixed(2)})` : "";
+      detectedNote = heard.language && heard.language !== "unknown" ? `detected ${langName(heard.language)}${prob}` : "language not detected";
+      debug.push(`stt: ${heard.model || "?"} · ${heard.language}${prob} → reply language ${language}`);
+    }
+    if (!transcript) {
+      $("interim").textContent = "Didn't catch anything — hold the button while you speak.";
       return;
     }
+    $("interim").textContent = transcript;
 
-    const read = await sendToTab(tab.id, { type: "TALKFILL_READ_PAGE" });
-    if (!read?.ok) throw new Error(read?.error || "Could not refresh the form");
-    const formState = plainFormState(read);
-    const pageContext = overlayValues(state.pageContext, formState, read.fields);
-    state.pageContext = pageContext;
+    const page = await readP;
+    st.page = page;
+    const ctx = withVision(page.ctx);
 
-    const language = $("lang").value;
-    const turn = await postJson("/api/brain", {
-      transcript: text,
-      language,
-      page_context: pageContext,
-      form_state: formState,
-      history: state.history.slice(-3).map((item) => ({ user: item.user, reply: item.reply })),
-    });
+    st.step = "understanding";
+    render();
+    const tb = performance.now();
+    const turn = await postJson(
+      "/api/brain",
+      {
+        transcript,
+        language,
+        page_context: ctx,
+        form_state: page.form_state,
+        history: st.history.slice(-3),
+      },
+      45000,
+    );
+    timings.brain = Math.round(performance.now() - tb);
+    notes.push(...(turn.notes || []));
 
     const actions = Array.isArray(turn.actions) ? turn.actions : [];
-    const intent = String(turn.intent || "");
     let applied = null;
-    let applyError = "";
-    const skipApply = (intent === "question" || intent === "clarify") && actions.length === 0;
-    if (!skipApply && actions.length > 0) {
+    if (actions.length) {
+      st.step = "filling";
+      render();
+      const tf = performance.now();
       try {
-        applied = await sendToTab(tab.id, { type: "TALKFILL_APPLY", actions });
-        if (!applied?.ok) applyError = applied?.error || "Could not fill the page";
+        applied = await sendToTab(tab.id, { type: "TF_APPLY", actions });
       } catch (e) {
-        applyError = e.message;
+        applied = { ok: false, error: e.message };
+      }
+      timings.fill = Math.round(performance.now() - tf);
+    }
+
+    let reply = turn.reply_text || "";
+    let replySource = turn.reply_source || "";
+    let missing = turn.missing_required || [];
+    let failed = [];
+    if (actions.length) {
+      const fixed = await reconcile(turn, actions, applied, page, timings, notes);
+      if (fixed) {
+        reply = fixed.text;
+        replySource = fixed.source;
+        if (fixed.missing) missing = fixed.missing;
+        failed = fixed.failed;
       }
     }
 
-    const reply = turn.reply_text || "";
-    // The field is on the page before the question, so the user can see it.
-    if (applied?.ok && actions.length) {
-      await new Promise((resolve) => setTimeout(resolve, 700));
-    }
-    state.history = [...state.history, { user: text, reply }].slice(-3);
-    appendConversation(text, reply);
-    if ($("typed").value.trim() === text) $("typed").value = "";
+    const replyLang = turn.language || (language !== "auto" ? language : "en-IN");
+    st.lastLang = replyLang;
+    st.history = [...st.history, { user: transcript, reply }].slice(-3);
+    appendConversation(transcript, reply, replyLang, detectedNote);
+    if ($("typed").value.trim() === transcript) $("typed").value = "";
     $("interim").textContent = "";
+    $("langNote").textContent = detectedNote ? `Last turn: ${detectedNote}` : "";
+    const required = (page.ctx.fields || []).some((f) => f.required);
+    $("doneHint").hidden = !(required && actions.length && missing.length === 0 && failed.length === 0);
+    if (applied && applied.form_state) {
+      st.page = { ...page, form_state: applied.form_state };
+    }
 
-    const voice = await speakReply(reply, turn.language || language);
-    const written = valuesAfterFill(applied);
-    if (written) state.pageContext = overlayValues(state.pageContext, written, null);
-
-    const lines = [
-      `intent: ${intent || "?"}`,
-      `engine: ${turn.engine || "?"} (${turn.model || "?"})`,
+    debug.push(
+      `transcript: ${transcript}`,
+      `intent: ${turn.intent} · engine: ${turn.engine} (${turn.model})`,
       `actions: ${JSON.stringify(actions)}`,
-      fillDebug(intent, actions, applied, applyError),
-    ];
-    if (Array.isArray(turn.rejected) && turn.rejected.length) {
-      lines.push(`rejected: ${JSON.stringify(turn.rejected)}`);
+    );
+    if (applied) {
+      const rows = applied.ok ? applied.results.map((r) => `  ${r.field}: ${r.ok ? "ok" : `${r.code} ${r.error || ""}`}`) : [`  ${applied.error}`];
+      debug.push("fill:", ...rows);
     }
-    if (Array.isArray(turn.missing_required) && turn.missing_required.length) {
-      lines.push(`missing: ${turn.missing_required.join(", ")}`);
-    }
-    lines.push(`voice: ${voice}`);
-    log(lines.join("\n"));
+    if (turn.rejected && turn.rejected.length) debug.push(`rejected: ${JSON.stringify(turn.rejected)}`);
+    debug.push(`missing: ${missing.join(", ") || "none"}`, `reply (${replySource}, ${replyLang}): ${reply}`);
+
+    // Speak. The mic stays usable while the reply plays (pressing it interrupts).
+    st.step = "speaking";
+    render();
+    const voice = await speakReply(reply, replyLang, timings);
+    debug.push(`voice: ${voice}`, `context: ${ctx.source}`, `timings ms: ${JSON.stringify(timings)}`);
+    if (notes.length) debug.push(`notes: ${JSON.stringify(notes)}`);
+    log(debug);
   } catch (e) {
-    log(`ERROR: ${e.message}`);
     $("interim").textContent = e.message;
+    log([...debug, `ERROR: ${e.message}`]);
+    if (e.network) void checkHealth();
   } finally {
-    state.busy = false;
-    setControls();
-    void refreshGate();
+    // A newer turn (or a recording) may have started while this reply played.
+    if (myTurn === st.turnId && st.step !== "recording") st.step = "";
+    render();
+    if (st.rereadQueued && !busy()) {
+      st.rereadQueued = false;
+      scheduleRead(0);
+    }
   }
 }
 
-function browserStt() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return null;
-  const rec = new SR();
-  rec.continuous = false;
-  rec.interimResults = true;
-  rec.lang = $("lang").value;
-  return rec;
+// ------------------------------------------------------------------ rendering
+
+function renderLanguages() {
+  const sel = $("lang");
+  const keep = st.langChoice;
+  sel.replaceChildren();
+  const auto = document.createElement("option");
+  auto.value = "auto";
+  auto.textContent = st.keySet ? "Auto — detect any language (recommended)" : "Auto (needs the Sarvam key)";
+  auto.disabled = !st.keySet && st.backend === "ok";
+  sel.append(auto);
+  for (const l of st.languages) {
+    const o = document.createElement("option");
+    o.value = l.code;
+    o.textContent = `${l.name} (${l.code})`;
+    sel.append(o);
+  }
+  sel.value = keep;
+  if (sel.value !== keep) sel.value = "auto";
 }
 
-function wireMic() {
-  const btn = $("btnMic");
-  let rec = null;
-  let finalText = "";
-  let heardError = false;
+function baseReason() {
+  if (st.backend === "checking") return "Checking backend…";
+  if (st.backend === "down") return st.backendError;
+  if (!st.tab) return "No active tab.";
+  if (st.restricted) return st.restricted;
+  if (st.reading && !st.page) return "Reading this page…";
+  if (busy() && st.step !== "recording") return `Busy: ${STEP_LABEL[st.step]}`;
+  return "";
+}
 
-  const start = () => {
-    if (state.busy || !state.ready) return;
-    rec = browserStt();
-    if (!rec) {
-      log("ERROR: Web Speech is not available in this panel. Type a turn, or open Mic permission.");
+function micReason() {
+  const base = baseReason();
+  if (base) return base;
+  if (st.mic === "denied") return "Microphone blocked for TalkFill — see the card above.";
+  if (st.mic !== "granted") return "Allow the microphone first (card above). You can still type.";
+  if (st.keySet && !A.recorderSupported()) return "This Chrome cannot record audio. Type instead.";
+  if (!st.keySet && !SP.recognitionSupported()) return "Browser speech is not available. Type instead.";
+  return "";
+}
+
+function pageSummary() {
+  const p = st.page;
+  if (!p) return st.readError ? `Couldn't read this page: ${st.readError}` : "";
+  const fields = p.ctx.fields || [];
+  if (!fields.length) return `${p.title || p.url} · no form fields — you can still ask about this page.`;
+  const required = fields.filter((f) => f.required);
+  const empty = required.filter((f) => !String(p.form_state[f.key] || f.value || "").trim());
+  const vision = st.vision && st.vision.url === p.url ? " · vision" : "";
+  return `${p.title || p.url} · ${fields.length} fields · ${empty.length} required empty${vision}`;
+}
+
+function render() {
+  const base = baseReason();
+  const recording = st.step === "recording";
+
+  // Status line
+  const status = $("status");
+  if (base) {
+    status.textContent = base;
+    status.className = `status ${st.backend === "down" || st.restricted ? "warn" : "muted"}`;
+  } else if (st.step) {
+    status.textContent = STEP_LABEL[st.step];
+    status.className = "status ok";
+  } else {
+    status.textContent = st.keySet ? "Ready — hold the button and speak any language." : "Ready (Demo Mode).";
+    status.className = "status ok";
+  }
+  $("pageInfo").textContent = st.restricted || st.backend !== "ok" ? "" : pageSummary();
+  $("demoBanner").hidden = !(st.backend === "ok" && !st.keySet);
+
+  // Microphone card
+  const needMic = st.backend === "ok" && st.mic !== "granted";
+  $("micCard").hidden = !needMic;
+  if (st.mic === "denied") {
+    $("micCardText").textContent =
+      "Microphone is blocked for TalkFill. Open chrome://settings/content/microphone, allow TalkFill, then come back.";
+  } else {
+    $("micCardText").textContent =
+      'Chrome needs your permission once. A tab opens; click "Allow microphone", allow the prompt, and you\'ll be brought back here.';
+  }
+
+  // Mic button
+  const mic = $("btnMic");
+  mic.hidden = needMic;
+  $("level").hidden = needMic;
+  const micWhy = micReason();
+  mic.disabled = !recording && !!micWhy;
+  mic.classList.toggle("listening", recording);
+  mic.classList.toggle("speaking", st.step === "speaking");
+  if (!recording) mic.textContent = st.step === "speaking" ? "Hold to speak (interrupts)" : "Hold to speak";
+  else if (!mic.textContent.startsWith("Listening")) mic.textContent = "Listening… release to send";
+  $("micReason").textContent = recording ? "" : micWhy;
+
+  // Text + review
+  const textWhy = base;
+  $("typed").disabled = !!textWhy;
+  $("btnSend").disabled = !!textWhy;
+  $("btnReview").disabled = !!textWhy || !(st.page && st.page.ctx.fields.length);
+  $("textReason").textContent = textWhy && !needMic ? "" : textWhy;
+
+  // Language picker
+  $("lang").disabled = recording || busy();
+  if (!st.keySet && st.backend === "ok" && st.langChoice === "auto") {
+    $("langNote").textContent = `Demo Mode needs a fixed language — using ${langName(demoLang())}.`;
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+
+function isTextEntry(el) {
+  if (!el) return false;
+  return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.tagName === "SELECT" || el.isContentEditable;
+}
+
+function wire() {
+  const mic = $("btnMic");
+  mic.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    startRecording("pointer");
+  });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) {
+    mic.addEventListener(ev, () => {
+      if (st.recTrigger === "pointer") void stopRecording("release");
+    });
+  }
+
+  // Space = hold to talk, only while this panel has focus.
+  document.addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || isTextEntry(e.target)) return;
+    if (e.target && e.target.tagName === "BUTTON" && e.target !== mic) return;
+    e.preventDefault();
+    if (!e.repeat) startRecording("space");
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || isTextEntry(e.target)) return;
+    if (e.target && e.target.tagName === "BUTTON" && e.target !== mic) return;
+    e.preventDefault();
+    if (st.recTrigger === "space") void stopRecording("release");
+  });
+  // A lost keyup / pointerup would leave the mic on: stop when the panel loses focus.
+  window.addEventListener("blur", () => {
+    if (st.recTrigger === "space" || st.recTrigger === "pointer") void stopRecording("release");
+    void checkMic();
+  });
+  window.addEventListener("focus", () => void checkMic());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && (st.recTrigger === "space" || st.recTrigger === "pointer")) void stopRecording("release");
+    if (!document.hidden) void checkMic();
+  });
+
+  $("btnMicPerm").addEventListener("click", () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL("permission.html") });
+  });
+
+  $("btnSend").addEventListener("click", () => {
+    const text = $("typed").value.trim();
+    if (text) void runTurn({ text });
+  });
+  $("typed").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("btnSend").click();
+    }
+  });
+  $("btnReview").addEventListener("click", () => void runTurn({ text: "review", lang: st.lastLang || undefined }));
+  $("btnClear").addEventListener("click", () => {
+    st.history = [];
+    $("thread").replaceChildren();
+    $("threadEmpty").hidden = false;
+    $("doneHint").hidden = true;
+  });
+
+  $("lang").addEventListener("change", async () => {
+    st.langChoice = $("lang").value;
+    await chrome.storage.local.set({ langChoice: st.langChoice });
+    $("langNote").textContent = "";
+    render();
+  });
+
+  $("btnSaveSettings").addEventListener("click", () => void saveSettings());
+  $("btnReread").addEventListener("click", () => {
+    st.vision = null;
+    void readPage();
+  });
+  $("btnCopyCtx").addEventListener("click", async () => {
+    const ctx = st.page ? withVision(st.page.ctx) : null;
+    await navigator.clipboard.writeText(JSON.stringify(ctx, null, 2));
+    log("Page context copied to the clipboard.");
+  });
+
+  const samples = $("samples");
+  for (const s of L.SAMPLES) {
+    const o = document.createElement("option");
+    o.value = s.text;
+    o.textContent = s.label;
+    samples.append(o);
+  }
+  samples.addEventListener("change", () => {
+    if (samples.value) $("typed").value = samples.value;
+    samples.value = "";
+  });
+
+  // Tabs in this window: follow the active one; re-read on navigation.
+  chrome.tabs.onActivated.addListener(({ windowId }) => {
+    if (windowId === st.windowId) void trackActiveTab();
+  });
+  chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+    if (tab.windowId !== st.windowId || !tab.active) return;
+    if (info.url || info.status === "complete") {
+      if (st.tab && st.tab.id === tabId && info.url && info.url !== st.tab.url) st.vision = null;
+      void trackActiveTab();
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg) return;
+    if (msg.type === "TF_PAGE_CHANGED") {
+      if (sender.tab && st.tab && sender.tab.id === st.tab.id) scheduleRead(100);
       return;
     }
-    finalText = "";
-    heardError = false;
-    $("interim").textContent = "Listening…";
-    btn.classList.add("listening");
-    btn.textContent = "Listening… release to stop";
-    rec.onresult = (ev) => {
-      let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
-        const said = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) finalText += said;
-        else interim += said;
-      }
-      $("interim").textContent = finalText || interim;
-    };
-    rec.onerror = (ev) => {
-      heardError = true;
-      $("interim").textContent = `STT error: ${ev.error}`;
-    };
-    rec.onend = () => {
-      btn.classList.remove("listening");
-      btn.textContent = "Hold to speak";
-      if (heardError) return;
-      const shown = ($("interim").textContent || "").trim();
-      const heard = (finalText || shown).trim();
-      if (!heard || heard === "Listening…") return;
-      void runTurn(heard);
-    };
-    try {
-      rec.start();
-    } catch (e) {
-      btn.classList.remove("listening");
-      btn.textContent = "Hold to speak";
-      log(`ERROR: mic start — ${e.message}. Click Mic permission.`);
+    if (msg.type === "TF_TOGGLE_RECORDING") {
+      chrome.windows.getLastFocused().then((w) => {
+        if (w && w.id === st.windowId) {
+          toggleRecording();
+          sendResponse({ ok: true });
+        } else {
+          sendResponse({ ok: false });
+        }
+      });
+      return true;
     }
-    state.recognition = rec;
-  };
-
-  const stop = () => {
-    try {
-      state.recognition?.stop();
-    } catch {
-      /* already stopped */
-    }
-  };
-
-  btn.addEventListener("mousedown", start);
-  btn.addEventListener("mouseup", stop);
-  btn.addEventListener("mouseleave", stop);
-  btn.addEventListener("touchstart", (e) => {
-    e.preventDefault();
-    start();
   });
-  btn.addEventListener("touchend", (e) => {
-    e.preventDefault();
-    stop();
+
+  chrome.commands.getAll().then((cmds) => {
+    const c = cmds.find((x) => x.name === "toggle-recording");
+    $("shortcut").textContent = c && c.shortcut ? c.shortcut : "set a shortcut at chrome://extensions/shortcuts";
   });
 }
 
-$("btnRead").addEventListener("click", () => {
-  void readScreen();
-});
+async function init() {
+  wire();
+  await loadSettings();
+  renderLanguages();
+  render();
+  const win = await chrome.windows.getCurrent();
+  st.windowId = win.id;
+  await Promise.all([checkHealth(), checkMic()]);
+  await trackActiveTab();
+}
 
-$("btnMicPerm").addEventListener("click", () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL("permission.html") });
-});
-
-$("btnSend").addEventListener("click", () => {
-  void runTurn($("typed").value);
-});
-
-wireMic();
-void refreshStatus();
-setInterval(() => void refreshStatus(), 8000);
+void init();

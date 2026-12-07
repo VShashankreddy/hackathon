@@ -248,6 +248,9 @@ def _canon_generic(fid: str, meta: dict[str, Any], raw: str, res: Result) -> Non
         res.actions.append({"field": fid, "op": "set", "value": d})
         return
     v = N.translit(raw).strip()[:500]
+    if N.has_indic(raw):
+        # Spoken names / places in any Indian script → Latin, Title Case (ரவி குமார் → Ravi Kumar).
+        v = " ".join(w[:1].upper() + w[1:] for w in v.split(" "))
     if not v:
         res.reject(fid, raw, "empty")
         return

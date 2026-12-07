@@ -7,12 +7,14 @@ show the transcript, fill the form and play audio as soon as each step is done.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 import time
 from typing import Any
 
-from app import readback
+from app import readback, sensitive
 from app.config import get_settings
 from app.forms import cpgrams
 from app.parse import brain as brain_llm
@@ -22,6 +24,7 @@ from app.parse.screen import as_bool, normalize_type
 from app.parse.screen import read as read_screen
 from app.parse.validate import apply, missing_required, validate_actions, validate_page_actions
 from app.pipeline import looks_like_question
+from app.sarvam import llm as sarvam_llm
 from app.sarvam import stt as sarvam_stt
 from app.sarvam import tts as sarvam_tts
 from app.sarvam.client import SarvamError
@@ -52,14 +55,16 @@ def _require_key() -> None:
 
 _AADHAAR = re.compile(r"(?<!\d)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)")
 _MOBILE = re.compile(r"(?<!\d)(?:\+?91[ -]?)?[6-9]\d{4}[ -]?\d{5}(?!\d)")
-_SENSITIVE = re.compile(r"captcha|security code|password|otp|aadhaar|aadhar|\bpin\b", re.I)
 
 
 def is_sensitive(key: str, label: str = "", ftype: str = "") -> bool:
-    """captcha / OTP / password / Aadhaar fields never enter or leave the brain."""
+    """captcha / OTP / password / PIN / Aadhaar fields never enter or leave the brain.
+
+    Word list and normalisation: app/sensitive.py (mirrored in extension/lib/sensitive.js).
+    """
     if ftype in ("captcha", "password"):
         return True
-    return bool(_SENSITIVE.search(key) or _SENSITIVE.search(label))
+    return sensitive.matches(key, label)
 
 
 def mask_text(text: str) -> str:
@@ -347,6 +352,168 @@ def _page_labels(page: dict[str, Any]) -> dict[str, str]:
     return labels
 
 
+def _missing(page: dict[str, Any], after: dict[str, str]) -> list[str]:
+    """Required fields still empty after this turn (CPGRAMS rules on the replica's ids)."""
+    page_keys = {f["key"] for f in page["fields"]}
+    if page_keys <= set(cpgrams.FIELD_IDS):
+        return missing_required(after)
+    return [
+        f["key"]
+        for f in page["fields"]
+        if f.get("required")
+        and not is_sensitive(f["key"], str(f.get("label") or ""), str(f.get("type") or ""))
+        and not str(after.get(f["key"], "")).strip()
+    ]
+
+
+def _spoken_values(intent: str, actions: list[dict[str, Any]], after: dict[str, str]) -> list[str]:
+    """Values a template reply reads out. They must survive translation unchanged."""
+    if intent in ("review", "readback"):
+        vals = [str(v) for v in after.values() if str(v).strip()]
+    else:
+        vals = [str(a.get("value") or "") for a in actions if a.get("op") == "set"]
+    return [v for v in vals if v.strip()]
+
+
+# ------------------------------------------------------------------ any-language replies
+
+LOCALIZE_TIMEOUT = 8.0
+
+_LOCALIZE_SYSTEM = (
+    "You translate one short spoken reply of a voice assistant that fills government forms. "
+    "Translate the TEXT into {name}. Rules: copy every item listed in KEEP exactly as it is "
+    "written there (same Latin letters and digits, do not transliterate or translate them); "
+    "keep digits as digits; keep it short and natural for speech. Reply with only the "
+    "translation: no quotes, no notes, no markdown."
+)
+
+
+def _value_survives(value: str, out: str) -> bool:
+    """Latin words and the digit sequence of `value` must appear in the translation."""
+    words = re.findall(r"[A-Za-z]+", value)
+    digits = "".join(re.findall(r"\d", value))
+    if not words and not digits:
+        return value.strip() in out
+    low = out.lower()
+    if any(w.lower() not in low for w in words):
+        return False
+    return not digits or digits in "".join(re.findall(r"\d", out))
+
+
+async def localize(text: str, lang: str, keep: list[str]) -> tuple[str, bool, list[str]]:
+    """Template reply → the user's language. Returns (text, translated, notes).
+
+    te/hi/en have hand-written templates and are returned unchanged. Any other
+    language Sarvam detects is translated by the LLM; if a value in `keep` does
+    not come through exactly, or there is no key / an error, the English text is
+    kept so the reply never misstates what was filled.
+    """
+    if not text or lang in TEMPLATE_LANGS or lang not in LANG_CODES:
+        return text, False, []
+    name = brain_llm.LANG_NAMES[lang]
+    if not get_settings().sarvam_key_set:
+        return text, False, [f"localize: no Sarvam key, English used instead of {name}"]
+    messages = [
+        {"role": "system", "content": _LOCALIZE_SYSTEM.format(name=name)},
+        {
+            "role": "user",
+            "content": f"KEEP: {json.dumps(keep, ensure_ascii=False)}\nTEXT: {text}",
+        },
+    ]
+    try:
+        out = await asyncio.wait_for(
+            sarvam_llm.chat(messages, temperature=0.0), timeout=LOCALIZE_TIMEOUT
+        )
+    except (TimeoutError, SarvamError) as e:
+        log.warning("localize to %s failed: %s", lang, e)
+        return text, False, [f"localize: {e}; English used"]
+    out = out.strip().strip('"').strip()
+    if not out:
+        return text, False, ["localize: empty translation; English used"]
+    lost = [v for v in keep if not _value_survives(v, out)]
+    if lost:
+        return text, False, [f"localize: value changed ({len(lost)}); English used"]
+    return out, True, []
+
+
+# ------------------------------------------------------------------ fill-result read-back
+
+FILL_FAIL_CODES = readback.FILL_FAILURES
+
+
+async def readback_reply(
+    *,
+    language: str,
+    intent: str,
+    page_context: dict[str, Any] | None,
+    form_state: dict[str, Any] | None,
+    applied: list[dict[str, Any]],
+    failed: list[dict[str, Any]],
+    rejected: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Reply after the extension filled the page and something failed.
+
+    Only `applied` is read back as filled. Each failure says the field could
+    not be set. Missing fields come from the form state read AFTER the fill.
+    Template only (plus translation outside te/hi/en); no key needed.
+    """
+    page = clean_page(page_context)
+    state = clean_form_state(form_state, page)
+    labels = _page_labels(page)
+    lang = language if language in LANG_CODES else "en-IN"
+    tlang = lang if lang in TEMPLATE_LANGS else "en-IN"
+    meta = {f["key"]: f for f in page["fields"]}
+
+    def safe(field: str) -> bool:
+        f = meta.get(field, {})
+        return not is_sensitive(field, str(f.get("label") or ""), str(f.get("type") or ""))
+
+    actions = [
+        {
+            "field": str(a.get("field")),
+            "op": "clear" if a.get("op") == "clear" else "set",
+            "value": "" if a.get("op") == "clear" else str(a.get("value") or ""),
+        }
+        for a in applied
+        if a.get("field") and safe(str(a.get("field")))
+    ]
+    problems = [
+        {
+            "field": str(r.get("field")),
+            "value": str(r.get("value") or ""),
+            "code": str(r.get("code") or ""),
+            "reason": str(r.get("reason") or ""),
+        }
+        for r in rejected
+        if r.get("field") and safe(str(r.get("field")))
+    ]
+    for f in failed:
+        field = str(f.get("field") or "")
+        if not field or not safe(field):
+            continue
+        code = str(f.get("code") or "")
+        problems.append(
+            {
+                "field": field,
+                "value": str(f.get("value") or ""),
+                "code": code if code in FILL_FAIL_CODES else "not_applied",
+                "reason": "",
+            }
+        )
+    missing = _missing(page, state)
+    use_intent = intent if intent in ("fill", "correct") else "fill"
+    reply = readback.turn_text(tlang, use_intent, actions, problems, state, missing, labels)
+    keep = [a["value"] for a in actions if a["op"] == "set" and a["value"].strip()]
+    reply, translated, notes = await localize(reply, lang, keep)
+    return {
+        "reply_text": reply,
+        "reply_source": "template+llm" if translated else "template",
+        "language": lang,
+        "missing_required": missing,
+        "notes": notes,
+    }
+
+
 def _normalize_intent(
     raw: str, actions: list[dict[str, Any]], rejected: list[dict[str, Any]], state: dict[str, str]
 ) -> str:
@@ -392,19 +559,22 @@ async def brain(
         # The value is already on the form. Do not write it again. Ask for the
         # next empty field so the conversation moves on.
         nxt, missing_keys = _next_empty(page, state, lang, labels)
+        ack_notes = ["user confirmed the previous fill"]
+        ack_text, translated, n = await localize(readback.ack_reply(lang, nxt), lang, [])
+        ack_notes.extend(n)
         return {
             "transcript": text,
             "intent": "ack",
             "actions": [],
             "rejected": [],
-            "reply_text": readback.ack_reply(lang, nxt),
-            "reply_source": "template",
+            "reply_text": ack_text,
+            "reply_source": "template+llm" if translated else "template",
             "language": lang,
             "missing_required": missing_keys,
             "engine": "rules",
             "model": "confirmation",
             "timings_ms": {"llm": 0, "brain": _ms(t0)},
-            "notes": ["user confirmed the previous fill"],
+            "notes": ack_notes,
         }
 
     # --- decide
@@ -461,17 +631,7 @@ async def brain(
         ]
         res = validate_actions(proposed, state)
     after = apply(state, res.actions)
-    page_keys = {f["key"] for f in page["fields"]}
-    if page_keys <= set(cpgrams.FIELD_IDS):
-        missing = missing_required(after)
-    else:
-        missing = [
-            f["key"]
-            for f in page["fields"]
-            if f.get("required")
-            and not is_sensitive(f["key"], str(f.get("label") or ""), str(f.get("type") or ""))
-            and not str(after.get(f["key"], "")).strip()
-        ]
+    missing = _missing(page, after)
     intent = _normalize_intent(raw_intent, res.actions, res.rejected, state)
     if intent == "ack":
         res.actions = []
@@ -490,13 +650,18 @@ async def brain(
         reply, reply_source = llm_reply, "llm"
     elif intent == "clarify":
         reply = readback.phrase(lang, "nothing")
-    elif lang in TEMPLATE_LANGS or not llm_reply:
-        reply = readback.turn_text(
-            tlang, intent, res.actions, res.rejected, after, missing, labels
-        )
     else:
-        # Languages without templates: the LLM's reply (values were validated above).
-        reply, reply_source = llm_reply, "llm"
+        # Form intents always use the template, so what is spoken matches the
+        # validated actions. Outside te/hi/en it is built in English and
+        # translated below.
+        reply = readback.turn_text(tlang, intent, res.actions, res.rejected, after, missing, labels)
+
+    if reply_source == "template":
+        keep = _spoken_values(intent, res.actions, after)
+        reply, translated, n = await localize(reply, lang, keep)
+        notes.extend(n)
+        if translated:
+            reply_source = "template+llm"
 
     return {
         "transcript": text,
