@@ -31,7 +31,7 @@ log = logging.getLogger("talkfill.services")
 LANG_CODES = set(brain_llm.LANG_NAMES)
 TEMPLATE_LANGS = {"te-IN", "hi-IN", "en-IN"}
 # Public intents returned by brain().
-INTENTS = ("fill", "correct", "question", "clarify", "review", "readback", "help")
+INTENTS = ("fill", "correct", "question", "clarify", "review", "readback", "help", "ack")
 MAX_TEXT = 8000
 
 
@@ -280,6 +280,73 @@ async def stt(
 # ------------------------------------------------------------------ 2) brain
 
 
+_AGREE = re.compile(
+    r"(haan+|han+|ha+|yes|yeah|yep|yup|ok(?:ay)?|theek|thik|sahi|correct|right|bilkul|"
+    r"ji\b|sure|हाँ+|हां+|हा+|सही|ठीक|అవును|సరే|కరెక్ట్)",
+    re.I,
+)
+_CORRECTION = re.compile(
+    r"\b(nahi|nahin|not|wrong|galat|change|badlo)\b|नहीं|नही|కాదు|తప్పు",
+    re.I,
+)
+# Words that agree, point at the previous value, or name the field without giving a new one.
+_ACK_FILLER = re.compile(
+    r"(haan+|han+|ha+|yes|yeah|yep|yup|ok(?:ay)?|theek|thik|sahi|hai|hain|correct|right|"
+    r"bilkul|ji|sure|aapne|aap|jo|bola|boli|vah|woh|wo|wahi|yeh|ye|mera|meri|mere|"
+    r"phone|fon|mobile|number|nambar|ka|ki|ke|"
+    r"हाँ+|हां+|हा+|सही|ठीक|है|आपने|जो|बोला|वह|वही|यह|मेरा|मेरी|फ़ोन|फोन|नंबर|నంబర్|ఫోన్)",
+    re.I,
+)
+
+
+def is_acknowledgement(text: str) -> bool:
+    """True when the user is only agreeing with the last read-back.
+
+    "हां सही है" and "yes, what you said is my phone number" confirm. A new
+    number, email, or correction ("nahi") does not.
+    """
+    raw = (text or "").strip()
+    if not raw or len(raw) > 240:
+        return False
+    if re.search(r"\d", raw) or "@" in raw:
+        return False
+    if _CORRECTION.search(raw) or not _AGREE.search(raw):
+        return False
+    leftover = _ACK_FILLER.sub(" ", raw)
+    leftover = re.sub(r"[^\w]+", "", leftover, flags=re.UNICODE)
+    return len(leftover) < 3
+
+
+def _next_empty(
+    page: dict[str, Any], state: dict[str, str], lang: str, labels: dict[str, str]
+) -> tuple[str | None, list[str]]:
+    """Next empty field label, and the keys still empty (required ones first)."""
+    empties: list[dict[str, Any]] = []
+    for f in page.get("fields") or []:
+        key = str(f.get("key") or "")
+        if not key or is_sensitive(key, str(f.get("label") or ""), str(f.get("type") or "")):
+            continue
+        if str(state.get(key) or "").strip():
+            continue
+        empties.append(f)
+    required = [f for f in empties if f.get("required")]
+    ordered = required or empties
+    if not ordered:
+        return None, []
+    nxt = ordered[0]
+    return readback._label(lang, str(nxt["key"]), labels), [str(f["key"]) for f in ordered]
+
+
+def _page_labels(page: dict[str, Any]) -> dict[str, str]:
+    labels = {}
+    for f in page.get("fields") or []:
+        key = str(f.get("key") or "")
+        label = str(f.get("label") or "").strip()
+        if key and label:
+            labels[key] = label
+    return labels
+
+
 def _normalize_intent(
     raw: str, actions: list[dict[str, Any]], rejected: list[dict[str, Any]], state: dict[str, str]
 ) -> str:
@@ -319,6 +386,26 @@ async def brain(
     text = (transcript or "").strip()
     lang = resolve_language(language, text)
     notes: list[str] = []
+    labels = _page_labels(page)
+
+    if text and is_acknowledgement(text):
+        # The value is already on the form. Do not write it again. Ask for the
+        # next empty field so the conversation moves on.
+        nxt, missing_keys = _next_empty(page, state, lang, labels)
+        return {
+            "transcript": text,
+            "intent": "ack",
+            "actions": [],
+            "rejected": [],
+            "reply_text": readback.ack_reply(lang, nxt),
+            "reply_source": "template",
+            "language": lang,
+            "missing_required": missing_keys,
+            "engine": "rules",
+            "model": "confirmation",
+            "timings_ms": {"llm": 0, "brain": _ms(t0)},
+            "notes": ["user confirmed the previous fill"],
+        }
 
     # --- decide
     llm_reply: str | None = None
@@ -352,7 +439,10 @@ async def brain(
     else:
         engine = "demo-rules"
 
-    if engine != "sarvam" and text:
+    if is_acknowledgement(text):
+        raw_intent, proposed = "ack", []
+
+    if engine != "sarvam" and text and raw_intent != "ack":
         rp = rule_parser.parse(text, state)
         raw_intent, proposed = rp["intent"], rp["actions"]
         if raw_intent == "unknown" and looks_like_question(text):
@@ -383,6 +473,9 @@ async def brain(
             and not str(after.get(f["key"], "")).strip()
         ]
     intent = _normalize_intent(raw_intent, res.actions, res.rejected, state)
+    if intent == "ack":
+        res.actions = []
+        res.rejected = []
 
     # --- reply text: templates for form intents, LLM only for question / clarify
     reply_source = "template"
@@ -398,7 +491,9 @@ async def brain(
     elif intent == "clarify":
         reply = readback.phrase(lang, "nothing")
     elif lang in TEMPLATE_LANGS or not llm_reply:
-        reply = readback.turn_text(tlang, intent, res.actions, res.rejected, after, missing)
+        reply = readback.turn_text(
+            tlang, intent, res.actions, res.rejected, after, missing, labels
+        )
     else:
         # Languages without templates: the LLM's reply (values were validated above).
         reply, reply_source = llm_reply, "llm"

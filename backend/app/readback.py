@@ -111,6 +111,9 @@ PHRASES: dict[str, dict[str, str]] = {
         "stt_failed": "Sorry, the speech service did not work. Please try again, or type instead.",
         "cant_answer": "I don't know from this page.",
         "need_key": "Questions need the Sarvam key. I can still fill the form for you.",
+        "ack": "Okay. That's in.",
+        "ack_next": "Okay. That's in. Next, tell me the {label}.",
+        "ack_done": "Okay. That's in. Tell me if there's anything else to fill.",
         "help": "Hold the button and say your name, gender, address, state, district, pincode, "
         "mobile and email. To fix something, say for example: district Warangal not "
         "Hanamkonda. Say review when you are done.",
@@ -129,6 +132,9 @@ PHRASES: dict[str, dict[str, str]] = {
         "stt_failed": "माफ़ कीजिए, आवाज़ समझने की सेवा नहीं चली। फिर से बोलिए या टाइप कीजिए।",
         "cant_answer": "इस पेज से मुझे इसका जवाब नहीं पता।",
         "need_key": "सवालों के लिए Sarvam key चाहिए। फ़ॉर्म भरने में मैं फिर भी मदद कर सकता हूँ।",
+        "ack": "ठीक है। यह भर गया।",
+        "ack_next": "ठीक है। यह भर गया। अब {label} बताइए।",
+        "ack_done": "ठीक है। यह भर गया। और कुछ बताना हो तो बोलिए।",
         "help": "बटन दबाकर रखें और अपना नाम, जेंडर, पता, राज्य, जिला, पिनकोड, मोबाइल और ईमेल "
         "बताइए। गलती ठीक करने के लिए बोलिए: district Warangal नहीं Hanamkonda। "
         "पूरा होने पर review बोलिए।",
@@ -147,6 +153,9 @@ PHRASES: dict[str, dict[str, str]] = {
         "stt_failed": "క్షమించండి, మాట గుర్తింపు పని చేయలేదు. మళ్ళీ చెప్పండి లేదా టైప్ చేయండి.",
         "cant_answer": "ఈ పేజీ నుంచి నాకు దీని జవాబు తెలియదు.",
         "need_key": "ప్రశ్నలకు Sarvam key కావాలి. ఫారం నింపడంలో మాత్రం సహాయం చేయగలను.",
+        "ack": "సరే. ఇది నింపాను.",
+        "ack_next": "సరే. ఇది నింపాను. ఇప్పుడు {label} చెప్పండి.",
+        "ack_done": "సరే. ఇది నింపాను. ఇంకేమైనా ఉంటే చెప్పండి.",
         "help": "బటన్ నొక్కి పట్టుకుని మీ పేరు, జెండర్, అడ్రస్, రాష్ట్రం, జిల్లా, పిన్ కోడ్, మొబైల్, "
         "ఈమెయిల్ చెప్పండి. తప్పు సరిచేయడానికి ఇలా చెప్పండి: district వరంగల్ కాదు హన్మకొండ. "
         "అయిపోయాక review అని చెప్పండి.",
@@ -165,11 +174,24 @@ def phrase(lang: str, key: str) -> str:
     return PHRASES[_lang(lang)][key]
 
 
-def speakable(field: str, value: str) -> str:
+def ack_reply(lang: str, next_label: str | None) -> str:
+    """Confirm the value stays, then ask for the next empty field if there is one."""
+    lang = _lang(lang)
+    if next_label:
+        return PHRASES[lang]["ack_next"].format(label=next_label)
+    return PHRASES[lang]["ack_done"]
+
+
+def speakable(field: str, value: str, label: str = "") -> str:
     """Make a value TTS-friendly without changing what it says."""
-    if field in ("pincode", "mobile", "phone"):
-        return " ".join(value)
-    if field == "email":
+    blob = f"{field} {label}".lower()
+    digits = re.sub(r"\D", "", value)
+    phone_like = field in ("pincode", "mobile", "phone") or bool(
+        re.search(r"phone|mobile|pin|नंबर|నంబర్", blob)
+    )
+    if digits and (phone_like or re.fullmatch(r"\d{6,}", value.strip())) and len(digits) >= 6:
+        return " ".join(digits)
+    if field == "email" or "email" in blob or "ईमेल" in blob:
         s = value.replace("@", " at the rate ").replace(".", " dot ")
         s = s.replace("_", " underscore ").replace("-", " dash ")
         return re.sub(r"\s+", " ", s).strip()
@@ -179,17 +201,34 @@ def speakable(field: str, value: str) -> str:
     return value
 
 
-def _label(lang: str, field: str) -> str:
-    """CPGRAMS label, or the key itself for a form this schema does not know."""
-    return LABELS[lang].get(field, field.replace("_", " "))
+_GENERATED = re.compile(r"tf[\s_]+\d+(?:[\s_]\d+)?", re.I)
+_GENERIC_NUMBER = {"en-IN": "number", "hi-IN": "नंबर", "te-IN": "నంబర్"}
 
 
-def _items(lang: str, pairs: list[tuple[str, str]]) -> str:
-    return _SEP[lang].join(f"{_label(lang, f)} {speakable(f, v)}" for f, v in pairs)
+def _label(lang: str, field: str, labels: dict[str, str] | None = None) -> str:
+    """Page label when we have one, else the CPGRAMS label, else the key.
+
+    Generated keys (tf_0) are not spoken. With no real label they become
+    "number" / "नंबर" so a phone read-back does not say "tf 0".
+    """
+    shown = (labels or {}).get(field, "").strip().rstrip("*").strip()
+    if shown and not _GENERATED.fullmatch(shown):
+        return shown
+    if field in LABELS[lang]:
+        return LABELS[lang][field]
+    if _GENERATED.fullmatch(field.replace("_", " ")) or _GENERATED.fullmatch(field):
+        return _GENERIC_NUMBER[lang]
+    return field.replace("_", " ")
 
 
-def _labels(lang: str, fields: list[str]) -> str:
-    return _SEP[lang].join(_label(lang, f) for f in fields)
+def _items(lang: str, pairs: list[tuple[str, str]], labels: dict[str, str] | None = None) -> str:
+    return _SEP[lang].join(
+        f"{_label(lang, f, labels)} {speakable(f, v, _label(lang, f, labels))}" for f, v in pairs
+    )
+
+
+def _labels(lang: str, fields: list[str], labels: dict[str, str] | None = None) -> str:
+    return _SEP[lang].join(_label(lang, f, labels) for f in fields)
 
 
 def turn_text(
@@ -199,19 +238,31 @@ def turn_text(
     rejected: list[dict[str, Any]],
     values: dict[str, str],
     missing: list[str],
+    labels: dict[str, str] | None = None,
 ) -> str:
-    """Read-back for one turn. `values` is the form state AFTER applying actions."""
+    """Read-back for one turn. `values` is the form state AFTER applying actions.
+
+    `labels` maps field keys (including generated ones like tf_0) to the label
+    on the page, so the spoken reply does not say the key.
+    """
     lang = _lang(lang)
     P = PHRASES[lang]
+    labels = labels or {}
     parts: list[str] = []
 
     if intent == "help":
         return P["help"]
+    if intent == "ack":
+        return P["ack"]
     if intent in ("readback", "review"):
-        filled = [(f, values[f]) for f in cpgrams.FILLABLE_FIELD_IDS if values.get(f)]
-        parts.append(P["all"].format(items=_items(lang, filled)) if filled else P["empty_form"])
+        if values and any(k not in cpgrams.FILLABLE_FIELD_IDS for k in values):
+            filled = [(f, v) for f, v in values.items() if str(v).strip()]
+        else:
+            filled = [(f, values[f]) for f in cpgrams.FILLABLE_FIELD_IDS if values.get(f)]
+        summary = _items(lang, filled, labels) if filled else ""
+        parts.append(P["all"].format(items=summary) if filled else P["empty_form"])
         parts.append(
-            P["missing"].format(items=_labels(lang, missing)) if missing else P["complete"]
+            P["missing"].format(items=_labels(lang, missing, labels)) if missing else P["complete"]
         )
         if intent == "review":
             parts.append(P["review"])
@@ -220,14 +271,12 @@ def turn_text(
     sets = [(a["field"], a["value"]) for a in actions if a["op"] == "set"]
     clears = [a["field"] for a in actions if a["op"] == "clear"]
     if sets:
-        parts.append(P["filled"].format(items=_items(lang, sets)))
+        parts.append(P["filled"].format(items=_items(lang, sets, labels)))
     if clears:
-        parts.append(P["cleared"].format(items=_labels(lang, clears)))
+        parts.append(P["cleared"].format(items=_labels(lang, clears, labels)))
     for r in rejected:
-        if r["field"] not in LABELS[lang]:
-            continue
         reason = REASONS[lang].get(r.get("code", ""), r.get("reason", ""))
-        parts.append(f"{LABELS[lang][r['field']]} {reason}, {P['again']}")
+        parts.append(f"{_label(lang, r['field'], labels)} {reason}, {P['again']}")
     if not parts:
         return P["nothing"]
     if sets:

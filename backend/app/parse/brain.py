@@ -52,6 +52,9 @@ page." translated into REPLY_LANGUAGE. Never invent rules, documents, fees, dead
 links.
 - clarify: you cannot tell what the user means, or a value is ambiguous. Ask ONE short question.
 - unknown: nothing usable.
+- ack: the user is only agreeing with the previous read-back ("haan sahi hai", "yes", \
+"theek hai", "हां सही है", "आपने जो बोला वह सही है"). actions must be []. Do not fill \
+the value again.
 
 Rules for actions:
 - Only use field keys from FIELDS. Only include fields the user mentioned THIS turn. Never invent \
@@ -103,6 +106,9 @@ User (te-IN), PAGE TEXT says the Government does not charge a fee: ఫిర్�
 
 User (en-IN), PAGE TEXT does not mention documents: which documents do I need to upload?
 {"intent": "question", "actions": [], "reply": "I don't know from this page."}
+
+User (hi-IN), after TalkFill read back a phone number: हां सही है
+{"intent": "ack", "actions": [], "reply": null}
 
 User (en-IN): put my number
 {"intent": "clarify", "actions": [], "reply": "Which number should I fill — your 10-digit mobile \

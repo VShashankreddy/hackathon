@@ -164,7 +164,7 @@
       if (node.querySelector("input, select, textarea")) return;
       const t = collapse(node.textContent || "");
       if (!t || t.length > 180) return;
-      if (node.matches("label, legend, th, .control-label, .col-form-label, .form-label")) {
+      if (node.matches("label, legend, th, td, .control-label, .col-form-label, .form-label")) {
         preferred.push(t);
       } else if (node.matches("span, div, p, strong, b")) {
         fallback.push(t);

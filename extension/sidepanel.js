@@ -220,9 +220,19 @@ async function postVision(blob, url, title, dom) {
   return { status: res.status, payload };
 }
 
+function isWebPage(url) {
+  return /^https?:\/\//i.test(url || "");
+}
+
+/** The form tab, not the side panel, the mic-permission tab, or chrome://extensions. */
 async function activeTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tabs[0] || null;
+  const tabs = await chrome.tabs.query({ currentWindow: true });
+  const pages = tabs.filter((t) => isWebPage(t.url));
+  const activePage = pages.find((t) => t.active);
+  if (activePage) return activePage;
+  pages.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  if (pages[0]) return pages[0];
+  return tabs.find((t) => t.active) || tabs[0] || null;
 }
 
 // Inject once per tab. Re-inject only after the page stops answering (navigation).
@@ -532,6 +542,10 @@ async function runTurn(transcript) {
     }
 
     const reply = turn.reply_text || "";
+    // The field is on the page before the question, so the user can see it.
+    if (applied?.ok && actions.length) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
     state.history = [...state.history, { user: text, reply }].slice(-3);
     appendConversation(text, reply);
     if ($("typed").value.trim() === text) $("typed").value = "";
