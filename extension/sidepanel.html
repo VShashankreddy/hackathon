@@ -8,12 +8,16 @@
   <body>
     <header>
       <h1>TalkFill</h1>
-      <p class="sub">Live CPGRAMS voice fill — never auto-submits</p>
+      <p class="sub">
+        TalkFill reads this screen, answers from what is visible, and fills the form. Captcha and
+        Submit stay with the user.
+      </p>
     </header>
 
     <section class="card" id="statusCard">
       <div id="backendStatus">Checking backend…</div>
-      <div id="pageStatus" class="muted">Open https://pgportal.gov.in/Registration</div>
+      <div id="pageStatus" class="status muted">Open any http or https page, then Read screen.</div>
+      <button type="button" id="btnRead" class="primary">Read screen</button>
     </section>
 
     <section class="card">
@@ -24,22 +28,30 @@
         <option value="en-IN">English (en-IN)</option>
       </select>
 
-      <div class="row">
-        <button type="button" id="btnInspect">Inspect page</button>
-        <button type="button" id="btnMicPerm">Mic permission</button>
-      </div>
+      <button type="button" id="btnMicPerm">Mic permission</button>
 
       <button type="button" id="btnMic" class="mic" disabled>Hold to speak</button>
       <p id="interim" class="interim" aria-live="polite"></p>
 
       <label for="typed">Or type a turn</label>
-      <textarea id="typed" rows="3" placeholder="Mera naam Ramesh Kumar hai, gender male, state Telangana, district Hanamkonda…"></textarea>
-      <button type="button" id="btnSend">Send text turn</button>
+      <textarea
+        id="typed"
+        rows="3"
+        disabled
+        placeholder="Ask about this screen, or say what to fill."
+      ></textarea>
+      <button type="button" id="btnSend" disabled>Send</button>
     </section>
 
     <section class="card">
-      <h2>Last turn</h2>
-      <pre id="log" class="log">Ready.</pre>
+      <h2>Conversation</h2>
+      <p id="threadEmpty" class="muted">Nothing yet. Read the screen, then speak or type.</p>
+      <ol id="thread" class="thread" aria-live="polite"></ol>
+    </section>
+
+    <section class="card">
+      <h2>Debug</h2>
+      <pre id="log" class="log">Read the screen to start.</pre>
     </section>
 
     <footer>

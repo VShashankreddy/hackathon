@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from app import assist, pipeline, services
 from app.config import get_settings
 from app.forms import cpgrams
+from app.parse.llm_mapper import ExtractError
 from app.sarvam.client import SarvamError, close_client
 
 settings = get_settings()
@@ -85,6 +86,33 @@ async def voice_text_turn(body: TextTurnIn) -> dict:
 
 
 MAX_AUDIO_BYTES = 5 * 1024 * 1024  # ~25 s of WebM/Opus is far smaller
+MAX_IMAGE_BYTES = 4_000_000
+_IMAGE_TYPES = {
+    "image/jpeg": "image/jpeg",
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+    "image/png": "image/png",
+    "image/webp": "image/webp",
+}
+_SUFFIX_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def _image_type(upload: UploadFile) -> str | None:
+    raw = (upload.content_type or "").split(";")[0].strip().lower()
+    if raw in _IMAGE_TYPES:
+        return _IMAGE_TYPES[raw]
+    if raw.startswith("image/"):
+        return None
+    name = (upload.filename or "").lower()
+    for suffix, mime in _SUFFIX_TYPES.items():
+        if name.endswith(suffix):
+            return mime
+    return None
 
 
 def _json_form(raw: str | None, default: Any, name: str) -> Any:
@@ -225,6 +253,48 @@ async def api_tts(body: TtsIn) -> Any:
     except SarvamError as e:
         return _sarvam_failed(e)
     log.info("tts model=%s %s", out["model"], out["timings_ms"])
+    return out
+
+
+@app.post("/api/vision")
+async def api_vision(
+    image: UploadFile = File(...),
+    url: str = Form("", max_length=2000),
+    title: str = Form("", max_length=2000),
+    dom: str | None = Form(None),
+) -> Any:
+    """Screenshot + DOM inventory → page_context any form's /api/brain can follow."""
+    if not settings.sarvam_key_set:
+        return _no_key()
+    data = await image.read()
+    if not data:
+        raise HTTPException(status_code=422, detail="empty image")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="image too large (max 4000000 bytes)")
+    mime = _image_type(image)
+    if not mime:
+        raise HTTPException(status_code=422, detail="image must be jpeg, png, or webp")
+    dom_obj = _json_form(dom, {}, "dom")
+    if not isinstance(dom_obj, dict):
+        raise HTTPException(status_code=422, detail="dom must be a JSON object")
+    if "fields" in dom_obj and not isinstance(dom_obj["fields"], list):
+        raise HTTPException(status_code=422, detail="dom.fields must be a list")
+    try:
+        out = await services.screen_read(
+            data, content_type=mime, url=url, title=title, dom=dom_obj
+        )
+    except services.KeyMissing:
+        return _no_key()
+    except SarvamError as e:
+        return _sarvam_failed(e)
+    except ExtractError as e:
+        return JSONResponse(status_code=502, content={"error": str(e), "step": "vision"})
+    log.info(
+        "vision model=%s fields=%d %s",
+        out["model"],
+        len(out["page_context"]["fields"]),
+        out["timings_ms"],
+    )
     return out
 
 

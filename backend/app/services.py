@@ -18,7 +18,9 @@ from app.forms import cpgrams
 from app.parse import brain as brain_llm
 from app.parse import rule_parser
 from app.parse.llm_mapper import ExtractError
-from app.parse.validate import apply, missing_required, validate_actions
+from app.parse.screen import as_bool, normalize_type
+from app.parse.screen import read as read_screen
+from app.parse.validate import apply, missing_required, validate_actions, validate_page_actions
 from app.pipeline import looks_like_question
 from app.sarvam import stt as sarvam_stt
 from app.sarvam import tts as sarvam_tts
@@ -29,7 +31,7 @@ log = logging.getLogger("talkfill.services")
 LANG_CODES = set(brain_llm.LANG_NAMES)
 TEMPLATE_LANGS = {"te-IN", "hi-IN", "en-IN"}
 # Public intents returned by brain().
-INTENTS = ("fill", "correct", "question", "clarify", "review", "readback", "help")
+INTENTS = ("fill", "correct", "question", "clarify", "review", "readback", "help", "ack")
 MAX_TEXT = 8000
 
 
@@ -86,6 +88,7 @@ def clean_page(page: dict[str, Any] | None) -> dict[str, Any]:
                 "format": f.get("format"),
                 "options": [str(o) for o in (f.get("options") or [])][:200],
                 "value": "" if f.get("value") is None else str(f.get("value")),
+                "notes": str(f.get("notes") or "")[:300],
             }
         )
     return {
@@ -99,13 +102,107 @@ def clean_page(page: dict[str, Any] | None) -> dict[str, Any]:
 def clean_form_state(form_state: dict[str, Any] | None, page: dict[str, Any]) -> dict[str, str]:
     """Current values: explicit form_state wins, else the page's field values.
 
-    Only fields TalkFill may fill are kept (no captcha / OTP / password).
+    Keys come from this page's fields. With no fields, keep the CPGRAMS allow-list.
+    Captcha / OTP / password / Aadhaar never pass.
     """
     state = {f["key"]: f["value"] for f in page["fields"] if f["value"]}
     for k, v in (form_state or {}).items():
         if v is not None and str(v) != "":
             state[str(k)] = str(v)
-    return {k: v for k, v in state.items() if k in cpgrams.FILLABLE_FIELD_IDS}
+    page_keys = {f["key"] for f in page["fields"]}
+    allowed = page_keys if page_keys else set(cpgrams.FILLABLE_FIELD_IDS)
+    return {k: v for k, v in state.items() if k in allowed and not is_sensitive(k)}
+
+
+def _dom_fields(dom: dict[str, Any] | None) -> list[dict[str, Any]]:
+    raw = (dom or {}).get("fields") or []
+    if not isinstance(raw, list):
+        return []
+    return [f for f in raw if isinstance(f, dict) and str(f.get("key") or "").strip()]
+
+
+def _overlay_field(base: dict[str, Any], seen: dict[str, Any] | None) -> dict[str, Any]:
+    """DOM field, with vision's label/type/required/options/value/notes laid on top."""
+    seen = seen or {}
+    key = str(seen.get("key") or base.get("key") or "").strip()
+    label = str(seen["label"]) if seen.get("label") else str(base.get("label") or key)
+    if seen.get("type"):
+        ftype = normalize_type(seen["type"])
+    else:
+        ftype = str(base.get("type") or "text")
+    if "required" in seen:
+        required = as_bool(seen["required"])
+    else:
+        required = bool(base.get("required"))
+    seen_opts = seen.get("options") if isinstance(seen.get("options"), list) else None
+    options = seen_opts if seen_opts else list(base.get("options") or [])
+    if "value" in seen and seen.get("value") not in (None, ""):
+        value = seen["value"]
+    else:
+        value = base.get("value")
+    notes = str(seen["notes"]) if seen.get("notes") else str(base.get("notes") or "")
+    out: dict[str, Any] = {
+        "key": key,
+        "label": label,
+        "type": ftype,
+        "required": required,
+        "options": options,
+        "value": value,
+        "notes": notes,
+    }
+    fmt = seen.get("format", base.get("format"))
+    if fmt:
+        out["format"] = fmt
+    return out
+
+
+def _merge_screen(
+    dom: dict[str, Any] | None,
+    vision: dict[str, Any],
+    url: str,
+    title: str,
+) -> dict[str, Any]:
+    """DOM fields win as the key set. Vision text wins when it is non-empty."""
+    dom = dom or {}
+    dom_fields = _dom_fields(dom)
+    vis_by_key: dict[str, dict[str, Any]] = {}
+    for f in vision.get("fields") or []:
+        if isinstance(f, dict) and str(f.get("key") or "").strip():
+            vis_by_key[str(f["key"]).strip()] = f
+    if dom_fields:
+        fields = [_overlay_field(d, vis_by_key.get(str(d["key"]).strip())) for d in dom_fields]
+    else:
+        fields = [_overlay_field({}, f) for f in vis_by_key.values()]
+    vtext = str(vision.get("text") or "").strip()
+    dtext = dom.get("text")
+    text = vtext if vtext else ("" if dtext is None else str(dtext))
+    return {"url": url, "title": title, "text": text, "fields": fields}
+
+
+async def screen_read(
+    image: bytes,
+    *,
+    content_type: str,
+    url: str = "",
+    title: str = "",
+    dom: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Screenshot + DOM inventory → page_context for /api/brain.
+
+    Raises KeyMissing, SarvamError, or ExtractError. The image and the API key
+    are not logged.
+    """
+    _require_key()
+    t = time.perf_counter()
+    parsed, notes = await read_screen(image, content_type, dom)
+    page = clean_page(_merge_screen(dom, parsed, url, title))
+    return {
+        "page_context": page,
+        "engine": "sarvam",
+        "model": get_settings().sarvam_vision_model,
+        "timings_ms": {"vision": _ms(t)},
+        "notes": notes,
+    }
 
 
 # ------------------------------------------------------------------ language
@@ -183,6 +280,73 @@ async def stt(
 # ------------------------------------------------------------------ 2) brain
 
 
+_AGREE = re.compile(
+    r"(haan+|han+|ha+|yes|yeah|yep|yup|ok(?:ay)?|theek|thik|sahi|correct|right|bilkul|"
+    r"ji\b|sure|हाँ+|हां+|हा+|सही|ठीक|అవును|సరే|కరెక్ట్)",
+    re.I,
+)
+_CORRECTION = re.compile(
+    r"\b(nahi|nahin|not|wrong|galat|change|badlo)\b|नहीं|नही|కాదు|తప్పు",
+    re.I,
+)
+# Words that agree, point at the previous value, or name the field without giving a new one.
+_ACK_FILLER = re.compile(
+    r"(haan+|han+|ha+|yes|yeah|yep|yup|ok(?:ay)?|theek|thik|sahi|hai|hain|correct|right|"
+    r"bilkul|ji|sure|aapne|aap|jo|bola|boli|vah|woh|wo|wahi|yeh|ye|mera|meri|mere|"
+    r"phone|fon|mobile|number|nambar|ka|ki|ke|"
+    r"हाँ+|हां+|हा+|सही|ठीक|है|आपने|जो|बोला|वह|वही|यह|मेरा|मेरी|फ़ोन|फोन|नंबर|నంబర్|ఫోన్)",
+    re.I,
+)
+
+
+def is_acknowledgement(text: str) -> bool:
+    """True when the user is only agreeing with the last read-back.
+
+    "हां सही है" and "yes, what you said is my phone number" confirm. A new
+    number, email, or correction ("nahi") does not.
+    """
+    raw = (text or "").strip()
+    if not raw or len(raw) > 240:
+        return False
+    if re.search(r"\d", raw) or "@" in raw:
+        return False
+    if _CORRECTION.search(raw) or not _AGREE.search(raw):
+        return False
+    leftover = _ACK_FILLER.sub(" ", raw)
+    leftover = re.sub(r"[^\w]+", "", leftover, flags=re.UNICODE)
+    return len(leftover) < 3
+
+
+def _next_empty(
+    page: dict[str, Any], state: dict[str, str], lang: str, labels: dict[str, str]
+) -> tuple[str | None, list[str]]:
+    """Next empty field label, and the keys still empty (required ones first)."""
+    empties: list[dict[str, Any]] = []
+    for f in page.get("fields") or []:
+        key = str(f.get("key") or "")
+        if not key or is_sensitive(key, str(f.get("label") or ""), str(f.get("type") or "")):
+            continue
+        if str(state.get(key) or "").strip():
+            continue
+        empties.append(f)
+    required = [f for f in empties if f.get("required")]
+    ordered = required or empties
+    if not ordered:
+        return None, []
+    nxt = ordered[0]
+    return readback._label(lang, str(nxt["key"]), labels), [str(f["key"]) for f in ordered]
+
+
+def _page_labels(page: dict[str, Any]) -> dict[str, str]:
+    labels = {}
+    for f in page.get("fields") or []:
+        key = str(f.get("key") or "")
+        label = str(f.get("label") or "").strip()
+        if key and label:
+            labels[key] = label
+    return labels
+
+
 def _normalize_intent(
     raw: str, actions: list[dict[str, Any]], rejected: list[dict[str, Any]], state: dict[str, str]
 ) -> str:
@@ -222,6 +386,26 @@ async def brain(
     text = (transcript or "").strip()
     lang = resolve_language(language, text)
     notes: list[str] = []
+    labels = _page_labels(page)
+
+    if text and is_acknowledgement(text):
+        # The value is already on the form. Do not write it again. Ask for the
+        # next empty field so the conversation moves on.
+        nxt, missing_keys = _next_empty(page, state, lang, labels)
+        return {
+            "transcript": text,
+            "intent": "ack",
+            "actions": [],
+            "rejected": [],
+            "reply_text": readback.ack_reply(lang, nxt),
+            "reply_source": "template",
+            "language": lang,
+            "missing_required": missing_keys,
+            "engine": "rules",
+            "model": "confirmation",
+            "timings_ms": {"llm": 0, "brain": _ms(t0)},
+            "notes": ["user confirmed the previous fill"],
+        }
 
     # --- decide
     llm_reply: str | None = None
@@ -255,24 +439,43 @@ async def brain(
     else:
         engine = "demo-rules"
 
-    if engine != "sarvam" and text:
+    if is_acknowledgement(text):
+        raw_intent, proposed = "ack", []
+
+    if engine != "sarvam" and text and raw_intent != "ack":
         rp = rule_parser.parse(text, state)
         raw_intent, proposed = rp["intent"], rp["actions"]
         if raw_intent == "unknown" and looks_like_question(text):
             raw_intent = "question"
 
     # --- validate (the LLM is never trusted on format; sensitive fields never filled)
-    allowed = {f["key"] for f in page["fields"]} or set(cpgrams.FILLABLE_FIELD_IDS)
-    proposed = [
-        p
-        for p in proposed
-        if p.get("field") == "captcha"
-        or (p.get("field") in allowed and not is_sensitive(str(p.get("field"))))
-    ]
-    res = validate_actions(proposed, state)
+    if page["fields"]:
+        res = validate_page_actions(proposed, state, page["fields"])
+    else:
+        allowed = set(cpgrams.FILLABLE_FIELD_IDS)
+        proposed = [
+            p
+            for p in proposed
+            if p.get("field") == "captcha"
+            or (p.get("field") in allowed and not is_sensitive(str(p.get("field"))))
+        ]
+        res = validate_actions(proposed, state)
     after = apply(state, res.actions)
-    missing = missing_required(after)
+    page_keys = {f["key"] for f in page["fields"]}
+    if page_keys <= set(cpgrams.FIELD_IDS):
+        missing = missing_required(after)
+    else:
+        missing = [
+            f["key"]
+            for f in page["fields"]
+            if f.get("required")
+            and not is_sensitive(f["key"], str(f.get("label") or ""), str(f.get("type") or ""))
+            and not str(after.get(f["key"], "")).strip()
+        ]
     intent = _normalize_intent(raw_intent, res.actions, res.rejected, state)
+    if intent == "ack":
+        res.actions = []
+        res.rejected = []
 
     # --- reply text: templates for form intents, LLM only for question / clarify
     reply_source = "template"
@@ -288,7 +491,9 @@ async def brain(
     elif intent == "clarify":
         reply = readback.phrase(lang, "nothing")
     elif lang in TEMPLATE_LANGS or not llm_reply:
-        reply = readback.turn_text(tlang, intent, res.actions, res.rejected, after, missing)
+        reply = readback.turn_text(
+            tlang, intent, res.actions, res.rejected, after, missing, labels
+        )
     else:
         # Languages without templates: the LLM's reply (values were validated above).
         reply, reply_source = llm_reply, "llm"

@@ -197,6 +197,123 @@ def missing_required(values: dict[str, str]) -> list[str]:
     ]
 
 
+_EMAILISH = re.compile(r"(?:^|[^a-z])e[-_\s]?mail(?:[^a-z]|$)", re.I)
+_MOBILEISH = re.compile(r"(?:^|[^a-z])(?:mobile|cell[-_\s]?phone)(?:[^a-z]|$)", re.I)
+_PINISH = re.compile(
+    r"(?:^|[^a-z])(?:pin[-_\s]?code|pincode|postal[-_\s]?code)(?:[^a-z]|$)",
+    re.I,
+)
+
+
+def _looks(fid: str, meta: dict[str, Any], rx: re.Pattern[str]) -> bool:
+    return rx.search(f"{fid} {meta.get('label') or ''}") is not None
+
+
+def _canon_generic(fid: str, meta: dict[str, Any], raw: str, res: Result) -> None:
+    """One non-CPGRAMS field. A checkbox is kept as typed (not parsed as an email)."""
+    ftype = str(meta.get("type") or "text").lower()
+    opts = [str(o) for o in (meta.get("options") or []) if str(o).strip()]
+    if opts:
+        v = match_option(raw, opts)
+        if not v:
+            res.reject(fid, raw, "not_option")
+            return
+        res.actions.append({"field": fid, "op": "set", "value": v})
+        return
+    if ftype == "checkbox":
+        res.actions.append({"field": fid, "op": "set", "value": raw.strip()[:500]})
+        return
+    if _looks(fid, meta, _EMAILISH):
+        v = N.normalize_email(raw)
+        if not N.EMAIL_RE.match(v):
+            res.reject(fid, v or raw, "email_invalid")
+            return
+        res.actions.append({"field": fid, "op": "set", "value": v})
+        return
+    if _looks(fid, meta, _MOBILEISH):
+        d = N.normalize_mobile(raw)
+        if not re.fullmatch(r"[6-9][0-9]{9}", d):
+            res.reject(fid, d or raw, "mobile10")
+            return
+        res.actions.append({"field": fid, "op": "set", "value": d})
+        return
+    if _looks(fid, meta, _PINISH):
+        d = N.spoken_digits(raw)
+        if len(d) != 6:
+            res.reject(fid, d or raw, "digits6")
+            return
+        if d[0] == "0":
+            res.reject(fid, d, "pin_zero")
+            return
+        res.actions.append({"field": fid, "op": "set", "value": d})
+        return
+    v = N.translit(raw).strip()[:500]
+    if not v:
+        res.reject(fid, raw, "empty")
+        return
+    res.actions.append({"field": fid, "op": "set", "value": v})
+
+
+def validate_page_actions(
+    proposed: list[dict[str, Any]],
+    form_state: dict[str, str] | None,
+    fields: list[dict[str, Any]],
+) -> Result:
+    """Validate actions for whatever fields this page actually has.
+
+    Ids in the CPGRAMS schema go through validate_actions unchanged (pincode,
+    mobile, district, gender). Every other id must be a field on this page.
+    """
+    from app.services import is_sensitive
+
+    form_state = form_state or {}
+    cpgrams_actions: list[dict[str, Any]] = []
+    other: list[dict[str, Any]] = []
+    for a in proposed:
+        fid = str(a.get("field", "")).strip()
+        if fid in cpgrams.FIELD_IDS:
+            cpgrams_actions.append({**a, "field": fid})
+        else:
+            other.append(a)
+    res = validate_actions(cpgrams_actions, form_state)
+
+    by_key: dict[str, dict[str, Any]] = {}
+    for f in fields:
+        if isinstance(f, dict) and str(f.get("key") or "").strip():
+            by_key[str(f["key"]).strip()] = f
+
+    latest: dict[str, dict[str, Any]] = {}
+    for a in other:
+        fid = str(a.get("field", "")).strip()
+        meta = by_key.get(fid)
+        label = str(meta.get("label") or "") if meta else ""
+        ftype = str(meta.get("type") or "") if meta else ""
+        if not fid:
+            res.reject("", a.get("value"), "unknown_field")
+            continue
+        if is_sensitive(fid, label, ftype):
+            res.reject(fid, a.get("value"), "captcha")
+            continue
+        if meta is None:
+            res.reject(fid, a.get("value"), "unknown_field")
+            continue
+        latest[fid] = a
+
+    for fid, meta in by_key.items():
+        a = latest.get(fid)
+        if a is None:
+            continue
+        if a.get("op") == "clear":
+            res.actions.append({"field": fid, "op": "clear", "value": ""})
+            continue
+        raw = "" if a.get("value") is None else str(a.get("value"))
+        if not raw.strip():
+            res.reject(fid, raw, "empty")
+            continue
+        _canon_generic(fid, meta, raw, res)
+    return res
+
+
 def apply(values: dict[str, str], actions: list[dict[str, Any]]) -> dict[str, str]:
     out = dict(values)
     for a in actions:

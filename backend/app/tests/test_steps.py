@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app import readback
 from app.config import get_settings
 from app.main import app
 from app.tests.sarvam_fakes import FAKE_KEY, FILL_JSON, WAV_B64, FakeSarvam, chat_resp, page, tts_ok
@@ -147,6 +148,94 @@ def test_brain_no_key_nothing_heard_is_clarify(no_key: None):
     out = brain(transcript="umm", language="en-IN")
     assert out["intent"] == "clarify"
     assert out["actions"] == []
+
+
+def test_confirmation_does_not_fill_again(no_key: None):
+    page = {
+        "url": "https://example.gov.in/form",
+        "title": "Form",
+        "text": "",
+        "fields": [
+            {
+                "key": "tf_0",
+                "label": "Mobile Number",
+                "type": "text",
+                "required": True,
+                "value": "8341554400",
+            }
+        ],
+    }
+    for said in (
+        "हां सही है",
+        "हां सही है आपने जो बोला वह सही है वह मेरा फोन नंबर है",
+    ):
+        out = brain(
+            transcript=said,
+            language="hi-IN",
+            page_context=page,
+            form_state={"tf_0": "8341554400"},
+        )
+        assert out["intent"] == "ack", said
+        assert out["actions"] == []
+        assert "ठीक है" in out["reply_text"]
+        assert "और कुछ बताना हो" in out["reply_text"]
+        assert "tf" not in out["reply_text"].lower()
+
+
+def test_confirmation_asks_for_the_next_empty_field(no_key: None):
+    page = {
+        "url": "https://example.gov.in/form",
+        "title": "Form",
+        "text": "",
+        "fields": [
+            {
+                "key": "tf_0",
+                "label": "Mobile Number",
+                "type": "text",
+                "required": True,
+                "value": "8341554400",
+            },
+            {"key": "tf_1", "label": "Name", "type": "text", "required": True, "value": ""},
+        ],
+    }
+    out = brain(
+        transcript="हां सही है",
+        language="hi-IN",
+        page_context=page,
+        form_state={"tf_0": "8341554400"},
+    )
+    assert out["actions"] == []
+    assert "अब Name बताइए" in out["reply_text"]
+    assert out["missing_required"] == ["tf_1"]
+
+
+def test_readback_says_label_and_spaces_digits():
+    text = readback.turn_text(
+        "hi-IN",
+        "fill",
+        [{"field": "tf_0", "op": "set", "value": "8341554400"}],
+        [],
+        {"tf_0": "8341554400"},
+        [],
+        labels={"tf_0": "Mobile Number"},
+    )
+    assert "Mobile Number" in text
+    assert "tf" not in text.lower()
+    assert "8 3 4 1 5 5 4 4 0 0" in text
+
+
+def test_readback_generated_key_without_label_is_not_spoken():
+    text = readback.turn_text(
+        "hi-IN",
+        "fill",
+        [{"field": "tf_0", "op": "set", "value": "8341554400"}],
+        [],
+        {"tf_0": "8341554400"},
+        [],
+    )
+    assert "tf" not in text.lower()
+    assert "नंबर" in text
+    assert "8 3 4 1 5 5 4 4 0 0" in text
 
 
 # ------------------------------------------------------------------ /api/brain — with key
