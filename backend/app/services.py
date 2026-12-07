@@ -22,7 +22,13 @@ from app.parse import rule_parser
 from app.parse.llm_mapper import ExtractError
 from app.parse.screen import as_bool, normalize_type
 from app.parse.screen import read as read_screen
-from app.parse.validate import apply, missing_required, validate_actions, validate_page_actions
+from app.parse.validate import (
+    apply,
+    is_replica,
+    missing_required,
+    validate_actions,
+    validate_page_actions,
+)
 from app.pipeline import looks_like_question
 from app.sarvam import llm as sarvam_llm
 from app.sarvam import stt as sarvam_stt
@@ -101,6 +107,8 @@ def clean_page(page: dict[str, Any] | None) -> dict[str, Any]:
         "title": str(page.get("title") or "")[:300],
         "text": mask_text(str(page.get("text") or ""))[:MAX_TEXT],
         "fields": fields,
+        # "cpgrams-replica" from the replica; anything else is a real page.
+        "form": str(page.get("form") or "")[:40] or None,
     }
 
 
@@ -354,8 +362,7 @@ def _page_labels(page: dict[str, Any]) -> dict[str, str]:
 
 def _missing(page: dict[str, Any], after: dict[str, str]) -> list[str]:
     """Required fields still empty after this turn (CPGRAMS rules on the replica's ids)."""
-    page_keys = {f["key"] for f in page["fields"]}
-    if page_keys <= set(cpgrams.FIELD_IDS):
+    if is_replica(page):
         return missing_required(after)
     return [
         f["key"]
@@ -620,7 +627,7 @@ async def brain(
 
     # --- validate (the LLM is never trusted on format; sensitive fields never filled)
     if page["fields"]:
-        res = validate_page_actions(proposed, state, page["fields"])
+        res = validate_page_actions(proposed, state, page["fields"], replica=is_replica(page))
     else:
         allowed = set(cpgrams.FILLABLE_FIELD_IDS)
         proposed = [

@@ -35,6 +35,21 @@
     "od-IN": "କ୍ଷମା କରନ୍ତୁ, କଥା ବୁଝିବା ସେବା କାମ କଲା ନାହିଁ। ପୁଣି କୁହନ୍ତୁ କିମ୍ବା ଟାଇପ୍ କରନ୍ତୁ।",
   };
 
+  /** No speech in the recording (empty, too short, or Sarvam heard nothing) — not a service failure. */
+  const NOT_HEARD = {
+    "en-IN": "I didn't catch that. Hold the button and speak.",
+    "hi-IN": "मैं सुन नहीं पाया। बटन दबाकर रखिए और बोलिए।",
+    "te-IN": "నాకు వినిపించలేదు. బటన్ నొక్కి పట్టుకుని మాట్లాడండి.",
+    "ta-IN": "எனக்குக் கேட்கவில்லை. பட்டனை அழுத்திப் பிடித்துப் பேசுங்கள்.",
+    "kn-IN": "ನನಗೆ ಕೇಳಿಸಲಿಲ್ಲ. ಬಟನ್ ಒತ್ತಿ ಹಿಡಿದು ಮಾತನಾಡಿ.",
+    "ml-IN": "എനിക്ക് കേട്ടില്ല. ബട്ടൺ അമർത്തിപ്പിടിച്ച് സംസാരിക്കൂ.",
+    "mr-IN": "मला ऐकू आले नाही. बटण दाबून ठेवा आणि बोला.",
+    "bn-IN": "আমি শুনতে পাইনি। বোতাম চেপে ধরে কথা বলুন।",
+    "gu-IN": "મને સંભળાયું નહીં. બટન દબાવી રાખો અને બોલો.",
+    "pa-IN": "ਮੈਨੂੰ ਸੁਣਾਈ ਨਹੀਂ ਦਿੱਤਾ। ਬਟਨ ਦਬਾ ਕੇ ਰੱਖੋ ਅਤੇ ਬੋਲੋ।",
+    "od-IN": "ମୁଁ ଶୁଣିପାରିଲି ନାହିଁ। ବଟନ୍ ଦବାଇ ଧରି କୁହନ୍ତୁ।",
+  };
+
   /** Spoken only if /api/readback itself fails after a partly failed fill. */
   const FILL_FAILED = {
     "en-IN": "Some fields could not be filled. Please check the fields marked in red.",
@@ -81,5 +96,5 @@
     return table[code] || table["en-IN"];
   }
 
-  global.TalkFillLanguages = { LANGUAGES, STT_FAILED, FILL_FAILED, SAMPLES, browserCode, nameOf, phrase };
+  global.TalkFillLanguages = { LANGUAGES, STT_FAILED, NOT_HEARD, FILL_FAILED, SAMPLES, browserCode, nameOf, phrase };
 })(typeof self !== "undefined" ? self : window);

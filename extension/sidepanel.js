@@ -51,6 +51,8 @@ const st = {
   step: "", // "" | recording | transcribing | understanding | filling | speaking
   session: null,
   recTrigger: "",
+  recLive: false, // MediaRecorder has really started (only then: glow, beep, "Listening")
+  lastMic: null, // {delayMs, warm} of the last press, for Debug
   recordTimer: 0,
   countdownTimer: 0,
   lastLang: null,
@@ -218,6 +220,7 @@ function toContext(read) {
     text: read.text || "",
     fields: Array.isArray(read.fields) ? read.fields : [],
     source: "dom",
+    form: "page", // a real site: its own keys and option lists, never the CPGRAMS rules
   };
 }
 
@@ -253,6 +256,7 @@ async function freshRead(tabId) {
     ctx: toContext(read),
     form_state: read.form_state || {},
     rev: read.rev || 0,
+    notice: read.notice || "",
   };
 }
 
@@ -369,6 +373,21 @@ async function speakReply(text, lang, timings) {
   return r.voice ? "browser voice" : `browser voice (no ${langName(lang)} voice installed)`;
 }
 
+/** The language to apologise in when we have no transcript to detect it from. */
+function currentLang() {
+  return st.langChoice !== "auto" ? st.langChoice : st.lastLang || "en-IN";
+}
+
+/** Nothing usable was recorded: say so plainly (never "speech service failed"). */
+function notHeard(why) {
+  const lang = currentLang();
+  const text = L.phrase(L.NOT_HEARD, lang);
+  $("interim").textContent = text;
+  if (why) log([`no speech: ${why}`]);
+  render();
+  void speakReply(text, lang, {});
+}
+
 // ------------------------------------------------------------------ recording
 
 function canTalk() {
@@ -394,11 +413,21 @@ function startRecording(trigger) {
   stopAudio();
   st.step = "recording";
   st.recTrigger = trigger;
-  $("interim").textContent = "Listening…";
+  st.recLive = false;
+  $("interim").textContent = "Starting mic…";
   const startedAt = Date.now();
   if (st.keySet) {
     const session = A.startRecording(setLevel);
     st.session = { kind: "sarvam", session };
+    session.ready.then((info) => {
+      if (!info || !st.session || st.session.session !== session) return;
+      st.recLive = true;
+      st.lastMic = info;
+      A.beep();
+      $("interim").textContent = "Listening…";
+      log([`mic: press → recording ${info.delayMs} ms (${info.warm ? "mic already open" : "mic opened on press"})`]);
+      render();
+    }, () => {});
     session.ready.catch((e) => {
       if (st.session && st.session.session === session) {
         clearRecordingTimers();
@@ -417,6 +446,8 @@ function startRecording(trigger) {
         $("interim").textContent = t || "Listening…";
       });
       st.session = { kind: "browser", l, lang };
+      st.recLive = true;
+      $("interim").textContent = "Listening…";
     } catch (e) {
       st.step = "";
       $("interim").textContent = `Browser speech failed: ${e.message}`;
@@ -445,6 +476,7 @@ async function stopRecording(reason) {
   const s = st.session;
   st.session = null;
   st.recTrigger = "";
+  st.recLive = false;
   setLevel(0);
   const capNote = "Stopped at 25 seconds — sending what I heard. Hold again to add more.";
   if (s.kind === "sarvam") {
@@ -452,11 +484,9 @@ async function stopRecording(reason) {
     render();
     const rec = await s.session.stop();
     st.step = "";
-    if (!rec || rec.durationMs < MIN_AUDIO_MS) {
-      $("interim").textContent = "Didn't catch anything — hold the button while you speak.";
-      render();
-      return;
-    }
+    if (!rec) return notHeard("released before the mic started");
+    if (rec.durationMs < MIN_AUDIO_MS) return notHeard(`recording too short (${Math.round(rec.durationMs)} ms)`);
+    if (!rec.blob || rec.blob.size <= 44) return notHeard("empty recording"); // 44 = WAV header only
     $("interim").textContent = reason === "cap" ? capNote : "";
     await runTurn({ blob: rec.blob });
   } else {
@@ -472,11 +502,7 @@ async function stopRecording(reason) {
       return;
     }
     st.step = "";
-    if (!text) {
-      $("interim").textContent = "Didn't catch anything — hold the button while you speak.";
-      render();
-      return;
-    }
+    if (!text) return notHeard("browser speech heard nothing");
     if (reason === "cap") $("interim").textContent = capNote;
     await runTurn({ text, lang: s.lang });
   }
@@ -520,7 +546,9 @@ async function postStt(blob) {
   fd.append("language", st.langChoice === "auto" ? "auto" : st.langChoice);
   const stateField = (st.page?.ctx.fields || []).find((f) => /state/i.test(`${f.key} ${f.label}`) && f.value);
   if (stateField) fd.append("state", stateField.value);
-  return fetchJson("/api/stt", { method: "POST", body: fd }, 30000);
+  // Above the backend's worst case (20 s attempt + one retry), so a slow Sarvam
+  // call is not cut off here and reported as a failure.
+  return fetchJson("/api/stt", { method: "POST", body: fd }, 45000);
 }
 
 function appendConversation(userText, reply, lang, detectedNote) {
@@ -593,6 +621,7 @@ async function runTurn({ blob, text, lang: browserLang }) {
   let transcript = String(text || "").trim();
   let language = browserLang || (st.langChoice === "auto" ? typedLanguage(transcript) : st.langChoice);
   let detectedNote = "";
+  if (blob && st.lastMic) debug.push(`mic: press → recording ${st.lastMic.delayMs} ms (${st.lastMic.warm ? "warm" : "cold"})`);
   const myTurn = ++st.turnId;
   stopAudio();
   st.step = blob ? "transcribing" : "understanding";
@@ -616,6 +645,7 @@ async function runTurn({ blob, text, lang: browserLang }) {
           $("interim").textContent = "Sarvam key not set — switched to Demo Mode (browser speech). Hold the button again.";
           return;
         }
+        if (e.status === 422) return notHeard(`backend: ${e.message}`); // empty audio, not a service failure
         const say = st.lastLang || (st.langChoice !== "auto" ? st.langChoice : "en-IN");
         $("interim").textContent = `Speech-to-text failed: ${e.message}`;
         log([`ERROR stt: ${e.message}`]);
@@ -631,13 +661,18 @@ async function runTurn({ blob, text, lang: browserLang }) {
       debug.push(`stt: ${heard.model || "?"} · ${heard.language}${prob} → reply language ${language}`);
     }
     if (!transcript) {
-      $("interim").textContent = "Didn't catch anything — hold the button while you speak.";
+      if (blob) return notHeard("speech-to-text returned no words");
+      $("interim").textContent = "Type something first.";
       return;
     }
     $("interim").textContent = transcript;
 
     const page = await readP;
     st.page = page;
+    if (page.notice) {
+      $("interim").textContent = page.notice; // editor screen: nothing here is an answer to fill
+      return;
+    }
     const ctx = withVision(page.ctx);
 
     st.step = "understanding";
@@ -776,12 +811,30 @@ function micReason() {
 function pageSummary() {
   const p = st.page;
   if (!p) return st.readError ? `Couldn't read this page: ${st.readError}` : "";
+  if (p.notice) return p.notice; // form builder's editor, e.g. Google Forms /edit
   const fields = p.ctx.fields || [];
   if (!fields.length) return `${p.title || p.url} · no form fields — you can still ask about this page.`;
   const required = fields.filter((f) => f.required);
   const empty = required.filter((f) => !String(p.form_state[f.key] || f.value || "").trim());
   const vision = st.vision && st.vision.url === p.url ? " · vision" : "";
   return `${p.title || p.url} · ${fields.length} fields · ${empty.length} required empty${vision}`;
+}
+
+/**
+ * Keep one mic stream open while the panel is ready and visible, so a press
+ * records at once. Closed when the panel is hidden; reopened when shown.
+ * Demo Mode uses Chrome speech recognition and needs no stream.
+ */
+function syncWarmMic() {
+  const want =
+    st.keySet && st.backend === "ok" && st.mic === "granted" && !document.hidden && A.recorderSupported();
+  if (want && !A.micOpen()) {
+    A.openMic().catch((e) => {
+      if (e.name === "NotAllowedError") void checkMic();
+    });
+  } else if (!want && A.micOpen() && st.step !== "recording") {
+    A.closeMic();
+  }
 }
 
 function render() {
@@ -820,10 +873,14 @@ function render() {
   $("level").hidden = needMic;
   const micWhy = micReason();
   mic.disabled = !recording && !!micWhy;
-  mic.classList.toggle("listening", recording);
+  const live = recording && st.recLive;
+  mic.classList.toggle("listening", live);
+  mic.classList.toggle("starting", recording && !live);
   mic.classList.toggle("speaking", st.step === "speaking");
   if (!recording) mic.textContent = st.step === "speaking" ? "Hold to speak (interrupts)" : "Hold to speak";
+  else if (!live) mic.textContent = "Starting mic…";
   else if (!mic.textContent.startsWith("Listening")) mic.textContent = "Listening… release to send";
+  syncWarmMic();
   $("micReason").textContent = recording ? "" : micWhy;
 
   // Text + review
@@ -881,6 +938,7 @@ function wire() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && (st.recTrigger === "space" || st.recTrigger === "pointer")) void stopRecording("release");
     if (!document.hidden) void checkMic();
+    syncWarmMic();
   });
 
   $("btnMicPerm").addEventListener("click", () => {

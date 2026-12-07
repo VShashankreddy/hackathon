@@ -110,6 +110,16 @@ button:disabled {
   border-color: var(--err);
 }
 
+/* Pressed, recorder not running yet: don't speak yet. */
+.mic.starting {
+  opacity: 0.7;
+  border-style: dashed;
+}
+
+.mic.listening {
+  box-shadow: 0 0 0 4px rgba(198, 40, 40, 0.25);
+}
+
 .interim {
   min-height: 1.2em;
   font-size: 0.85rem;

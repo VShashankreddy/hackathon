@@ -21,13 +21,27 @@ the replica site. Design: [`docs/extension-v2-design.md`](../docs/extension-v2-d
 Settings (collapsed card): backend URL (default `http://localhost:8000`) and the optional screenshot
 vision. Debug (collapsed): re-read, copy the page context, sample sentences, per-turn log with timings.
 
-Test form: `cd extension && python3 -m http.server 8765`, then open
+Test forms: `cd extension && python3 -m http.server 8765`, then open
 `http://127.0.0.1:8765/test/fixtures/form.html` — State→District loading, Pin Code vs PIN,
-Footpath vs OTP, Aadhaar, password, captcha, and a field that refuses writes.
+Footpath vs OTP, Aadhaar, password, captcha, two fields that refuse writes — or
+`.../test/fixtures/google-form.html` (Google Forms structure: "Your answer" placeholders,
+role=radio / checkbox / listbox choices).
+
+Automated checks of the reader and filler on both fixtures (real Chromium, no server):
+
+```
+npm i --no-save --prefix /tmp/tf-pw playwright-core
+npx --prefix /tmp/tf-pw playwright-core install chromium   # or CHROME=/path/to/chrome
+NODE_PATH=/tmp/tf-pw/node_modules node extension/test/pages.test.js
+```
 
 ## One turn
 
 1. Hold mic → `MediaRecorder` → 16 kHz mono WAV (`lib/audio.js`, port of the replica's recorder).
+   The panel keeps the mic open while it is visible, so recording starts at once (Chrome shows its
+   mic-in-use dot meanwhile). The button says "Starting mic…" until the recorder runs, then glows
+   and beeps — speak after the beep. Debug shows the press → recording delay. Silence or a tap
+   shorter than 0.4 s gives "I didn't catch that", never "speech service failed".
 2. `POST /api/stt` (`language=auto`) — Sarvam detects the language. At the same time the panel
    re-reads the page (`TF_READ`).
 3. `POST /api/brain` with the transcript, detected language, page context, current values, last 3 turns.
@@ -47,6 +61,14 @@ Very short Latin replies ("ok", "haan") keep the previous turn's language.
 Banner: "browser speech (Google) + rule parser". The mic uses Chrome speech recognition with a fixed
 language (Auto needs the key). The rule parser understands CPGRAMS-style details; replies outside
 te/hi/en stay English. Nothing dead-ends.
+
+## Labels and widgets
+
+Each field's label comes from aria-labelledby, aria-label, `<label>`, the question's heading
+(Google Forms), the table row, the title, nearby text — and the placeholder only last. Text like
+"Your answer", "Choose" or "-- Select --" is never used as a label. ARIA radios, checkboxes and
+dropdowns (Google Forms) are read with their options and filled by clicking. On a form builder's
+editor (Google Forms `/edit`) the panel says "This is the form editor. Open Preview to fill it."
 
 ## What it will not do
 
@@ -77,7 +99,7 @@ No static `content_scripts`: the panel injects `lib/sensitive.js`, `pageReader.j
 
 - Space push-to-talk only works while the panel has focus; click into the page and Space goes to the page.
 - The shortcut is a toggle (Chrome reports the key press only), and needs the panel open.
-- Forms inside iframes are not read yet (planned v2.1). Open shadow DOM, ARIA comboboxes and
-  table-row labels arrive with the new reader (design Phases 3–4).
+- Forms inside iframes are not read yet (planned v2.1). Open shadow DOM and searchable ARIA
+  comboboxes arrive with the new reader (design Phases 3–4).
 - Typed Marathi is guessed as Hindi (same script); spoken Marathi is detected from the audio.
 - The non-English failure phrases in `lib/languages.js` need a native-speaker check.

@@ -51,7 +51,7 @@ def test_failed_field_is_not_claimed_as_filled(no_key: None):
     text = out["reply_text"]
     assert "I filled: State Andhra Pradesh." in text
     assert "Guntur" not in text  # never read back as filled
-    assert "District — I couldn't set it" in text
+    assert "I couldn't fill District: that option is not available" in text
     assert "tf_7" not in text and "tf 7" not in text  # page label, never the key
     assert "please say it again" not in text
     assert out["missing_required"] == ["tf_7"]
@@ -63,7 +63,7 @@ def test_failed_field_is_not_claimed_as_filled(no_key: None):
     [
         ("te-IN", "నేను నింపలేకపోయాను"),
         ("hi-IN", "मैं नहीं भर पाया"),
-        ("en-IN", "I couldn't set it"),
+        ("en-IN", "I couldn't fill District"),
     ],
 )
 def test_failure_phrase_per_template_language(no_key: None, lang: str, piece: str):
@@ -108,7 +108,7 @@ def test_brain_rejections_are_still_spoken(no_key: None):
 
 def test_unknown_code_becomes_not_applied(no_key: None):
     out = readback(language="en-IN", failed=[{"field": "tf_7", "value": "x", "code": "weird"}])
-    assert "District — I couldn't set it. Please choose it yourself." in out["reply_text"]
+    assert "I couldn't fill District: the page did not accept it." in out["reply_text"]
 
 
 def test_template_language_makes_no_sarvam_call(fake: FakeSarvam):
@@ -135,7 +135,7 @@ def test_tamil_is_translated_with_values_kept(fake: FakeSarvam):
 
 def test_tamil_without_key_is_english_not_an_error(no_key: None):
     out = readback(language="ta-IN", failed=[{"field": "tf_7", "value": "x", "code": "x"}])
-    assert "I couldn't set it" in out["reply_text"]
+    assert "I couldn't fill" in out["reply_text"]
     assert out["language"] == "ta-IN"
 
 

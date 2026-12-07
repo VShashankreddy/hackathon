@@ -55,6 +55,11 @@
         <input id="lockedField" name="lockedField" />
       </div>
       <div class="form-group">
+        <label for="officeCode">Office code</label>
+        <!-- Reverts on every keystroke, like a React box whose state never updates. -->
+        <input id="officeCode" name="officeCode" />
+      </div>
+      <div class="form-group">
         <label><input type="checkbox" name="agree" /> I agree to the terms</label>
       </div>
       <div class="form-group">
@@ -93,6 +98,9 @@
           d.innerHTML = '<option value="">-- Select District --</option>' +
             (DISTRICTS[e.target.value] || []).map((x) => `<option value="${x}">${x}</option>`).join("");
         }, 300);
+      });
+      document.getElementById("officeCode").addEventListener("input", (e) => {
+        e.target.value = "";
       });
       document.getElementById("lockedField").addEventListener("change", (e) => {
         e.target.value = "";

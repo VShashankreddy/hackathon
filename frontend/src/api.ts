@@ -74,6 +74,8 @@ export interface PageContext {
   title: string;
   text: string;
   fields: PageField[];
+  /** "cpgrams-replica": the backend applies the CPGRAMS rules (state → district list). */
+  form?: string;
 }
 
 export interface HistoryItem {

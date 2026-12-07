@@ -209,12 +209,34 @@ def _looks(fid: str, meta: dict[str, Any], rx: re.Pattern[str]) -> bool:
     return rx.search(f"{fid} {meta.get('label') or ''}") is not None
 
 
-def _canon_generic(fid: str, meta: dict[str, Any], raw: str, res: Result) -> None:
-    """One non-CPGRAMS field. A checkbox is kept as typed (not parsed as an email)."""
+def _canon_generic(
+    fid: str, meta: dict[str, Any], raw: str, res: Result, *, dependent: bool = False
+) -> None:
+    """One non-CPGRAMS field. A checkbox is kept as typed (not parsed as an email).
+
+    dependent: a select set after another select this turn. Its options on the
+    page may still be the old list (District before the new State's list loads),
+    so an unknown value is passed on and the filler waits for the option.
+    """
     ftype = str(meta.get("type") or "text").lower()
     opts = [str(o) for o in (meta.get("options") or []) if str(o).strip()]
+    if opts and ftype == "checkbox":
+        # A choice group (Google Forms checkboxes): one or more options.
+        parts = [p for p in re.split(r"\s*(?:,|;|/|&|\band\b|\baur\b)\s*", raw, flags=re.I) if p]
+        picked = []
+        for p in parts:
+            v = match_option(p, opts)
+            if not v:
+                res.reject(fid, raw, "not_option")
+                return
+            if v not in picked:
+                picked.append(v)
+        res.actions.append({"field": fid, "op": "set", "value": ", ".join(picked)})
+        return
     if opts:
         v = match_option(raw, opts)
+        if not v and dependent:
+            v = N.translit(raw).strip()[:200] or None
         if not v:
             res.reject(fid, raw, "not_option")
             return
@@ -257,28 +279,96 @@ def _canon_generic(fid: str, meta: dict[str, Any], raw: str, res: Result) -> Non
     res.actions.append({"field": fid, "op": "set", "value": v})
 
 
+def _label_norm(s: str) -> str:
+    """Label for matching: lower case, no "*", no punctuation, single spaces."""
+    s = re.sub(r"[*:()\[\]{}.,;!?'\"/\\_-]+", " ", str(s or "").lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def map_field_key(name: str, fields: list[dict[str, Any]]) -> str | None:
+    """The page key a model / rule-parser field name refers to, or None.
+
+    Exact key → case-insensitive key → label (case, "*" and punctuation ignored).
+    A tier that matches more than one field is ambiguous and is skipped.
+    """
+    name = str(name or "").strip()
+    if not name:
+        return None
+    keys = [str(f.get("key") or "").strip() for f in fields if isinstance(f, dict)]
+    if name in keys:
+        return name
+    folded = [k for k in keys if k.casefold() == name.casefold()]
+    if len(folded) == 1:
+        return folded[0]
+    want = _label_norm(name)
+    if not want:
+        return None
+    labelled = [
+        (str(f.get("key")).strip(), _label_norm(str(f.get("label") or "")))
+        for f in fields
+        if isinstance(f, dict) and f.get("key")
+    ]
+    squashed = want.replace(" ", "")
+    for same in (lambda lab: lab == want, lambda lab: lab.replace(" ", "") == squashed):
+        hits = [k for k, lab in labelled if lab and same(lab)]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None  # ambiguous
+    return None
+
+
+def is_replica(page: dict[str, Any]) -> bool:
+    """The CPGRAMS replica (localhost:5173) says so; old callers send only CPGRAMS ids."""
+    form = page.get("form")
+    if form:
+        return form == "cpgrams-replica"
+    keys = {str(f.get("key")) for f in page.get("fields") or [] if isinstance(f, dict)}
+    return bool(keys) and keys <= set(cpgrams.FIELD_IDS)
+
+
 def validate_page_actions(
     proposed: list[dict[str, Any]],
     form_state: dict[str, str] | None,
     fields: list[dict[str, Any]],
+    *,
+    replica: bool = False,
 ) -> Result:
     """Validate actions for whatever fields this page actually has.
 
-    Ids in the CPGRAMS schema go through validate_actions unchanged (pincode,
-    mobile, district, gender). Every other id must be a field on this page.
+    Every field name is first mapped to a real key on this page (map_field_key).
+    On the replica, CPGRAMS ids go through validate_actions (state → district list,
+    pincode, mobile, gender). Other pages use their own options; a dependent
+    select (District after State in the same turn) is checked by the filler.
     """
     from app.services import is_sensitive
 
     form_state = form_state or {}
+    res = Result()
+    mapped: list[dict[str, Any]] = []
+    for a in proposed:
+        raw_name = str(a.get("field", "")).strip()
+        key = map_field_key(raw_name, fields)
+        if key is None and replica and raw_name in cpgrams.FIELD_IDS:
+            key = raw_name  # captcha and the replica's own ids
+        if key is None:
+            if raw_name and is_sensitive(raw_name):
+                res.reject(raw_name, a.get("value"), "captcha")
+            else:
+                res.reject(raw_name, a.get("value"), "unknown_field")
+            continue
+        mapped.append({**a, "field": key})
+
     cpgrams_actions: list[dict[str, Any]] = []
     other: list[dict[str, Any]] = []
-    for a in proposed:
-        fid = str(a.get("field", "")).strip()
-        if fid in cpgrams.FIELD_IDS:
-            cpgrams_actions.append({**a, "field": fid})
+    for a in mapped:
+        if replica and a["field"] in cpgrams.FIELD_IDS:
+            cpgrams_actions.append(a)
         else:
             other.append(a)
-    res = validate_actions(cpgrams_actions, form_state)
+    sub = validate_actions(cpgrams_actions, form_state)
+    res.actions.extend(sub.actions)
+    res.rejected.extend(sub.rejected)
 
     by_key: dict[str, dict[str, Any]] = {}
     for f in fields:
@@ -302,6 +392,7 @@ def validate_page_actions(
             continue
         latest[fid] = a
 
+    select_before = False  # an earlier select set this turn may reload this one's options
     for fid, meta in by_key.items():
         a = latest.get(fid)
         if a is None:
@@ -313,7 +404,10 @@ def validate_page_actions(
         if not raw.strip():
             res.reject(fid, raw, "empty")
             continue
-        _canon_generic(fid, meta, raw, res)
+        is_select = str(meta.get("type") or "") == "select"
+        _canon_generic(fid, meta, raw, res, dependent=is_select and select_before)
+        if is_select:
+            select_before = True
     return res
 
 

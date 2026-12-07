@@ -239,9 +239,27 @@ def test_cpgrams_ids_match_validate_actions():
         proposed,
         {},
         [{"key": "employer", "label": "Employer", "type": "text"}],
+        replica=True,
     )
     assert via.actions == direct.actions
     assert via.rejected == direct.rejected
+
+
+def test_cpgrams_ids_not_on_a_real_page_are_rejected():
+    """Off the replica, a CPGRAMS name must map to a field on the page (bug: "district")."""
+    out = validate_page_actions(
+        [
+            {"field": "pincode", "op": "set", "value": "506001"},
+            {"field": "captcha", "op": "set", "value": "AB12"},
+        ],
+        {},
+        [{"key": "employer", "label": "Employer", "type": "text"}],
+    )
+    assert out.actions == []
+    assert {r["field"]: r["code"] for r in out.rejected} == {
+        "pincode": "unknown_field",
+        "captcha": "captcha",
+    }
 
 
 def test_generic_field_rules():

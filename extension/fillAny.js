@@ -132,10 +132,23 @@
   function locate(key) {
     const entry = global.TalkFillPage && global.TalkFillPage.registry.get(key);
     if (entry && entry.els.length && entry.els.every((el) => el.isConnected)) {
-      return { els: entry.els, label: entry.label || "", type: entry.type || "" };
+      return { els: entry.els, label: entry.label || "", type: entry.type || "", widget: entry.widget || "native" };
     }
     const type = entry ? entry.type : "";
-    return { els: findControls(key, type), label: entry ? entry.label || "" : "", type };
+    if (entry && /^aria-/.test(entry.widget || "")) {
+      // A re-rendered ARIA widget has no name / id to find it by; read the page again.
+      try {
+        global.TalkFillPage.readValues();
+      } catch (e) {
+        /* page changed under us */
+      }
+      const again = global.TalkFillPage.registry.get(key);
+      if (again && again.els.every((el) => el.isConnected)) {
+        return { els: again.els, label: again.label || "", type: again.type || "", widget: again.widget };
+      }
+      return { els: [], label: entry.label || "", type, widget: entry.widget };
+    }
+    return { els: findControls(key, type), label: entry ? entry.label || "" : "", type, widget: "native" };
   }
 
   function forbiddenControl(key, els, label) {
@@ -235,6 +248,126 @@
     fire(sel, "input", "change", "blur");
   }
 
+  // ------------------------------------------------------------ ARIA widgets (Google Forms)
+
+  /** What a user's click sends: some widgets listen on mousedown/up, most on click. */
+  function press(el) {
+    for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
+      el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+    }
+    el.click();
+  }
+
+  function ariaLabelOf(el) {
+    return global.TalkFillPage.ariaOptionLabel(el) || collapse(el.textContent || "");
+  }
+
+  function matchByLabel(nodes, value, labelOf) {
+    const want = norm(value);
+    if (!want) return null;
+    const alias = norm(districtAlias(value));
+    const exact = nodes.find((n) => {
+      const l = norm(labelOf(n));
+      return l === want || (alias && l === alias);
+    });
+    if (exact) return exact;
+    const code = GENDER_CODE[want];
+    if (code) {
+      const byCode = nodes.find((n) => norm(labelOf(n)) === code.toLowerCase());
+      if (byCode) return byCode;
+    }
+    return nodes.find((n) => containsEither(norm(labelOf(n)), want)) || null;
+  }
+
+  const isChecked = (el) => el.getAttribute("aria-checked") === "true";
+
+  async function applyAria(key, widget, els, op, raw, opts) {
+    const first = els[0];
+    if (widget === "aria-radio") {
+      if (op === "clear" || !raw.trim()) {
+        const on = els.find(isChecked);
+        if (on) press(on); // Google Forms un-checks on a second click when the question is optional
+        const ok = !els.some(isChecked);
+        mark(first, ok);
+        return ok ? { field: key, ok: true, value: "" } : fail(key, "", "not_applied");
+      }
+      const target = matchByLabel(els, raw, ariaLabelOf);
+      if (!target) {
+        mark(first, false);
+        return fail(key, raw, "option_unavailable", `no option "${raw}"`);
+      }
+      if (!isChecked(target)) press(target);
+      const ok = !!(await waitFor(() => isChecked(target), 600));
+      mark(target, ok);
+      return ok ? { field: key, ok: true, value: ariaLabelOf(target) } : fail(key, raw, "not_applied");
+    }
+
+    if (widget === "aria-checkbox") {
+      const entry = global.TalkFillPage.registry.get(key);
+      const multi = !!(entry && entry.multi);
+      let want;
+      if (!multi) {
+        const v = norm(raw);
+        const on =
+          op !== "clear" && !["", "no", "false", "0", "off"].includes(v) &&
+          (["yes", "true", "1", "on", "haan", "ha", "avunu"].includes(v) || v === norm(ariaLabelOf(first)));
+        want = new Map([[first, on]]);
+      } else {
+        const parts = op === "clear" ? [] : String(raw).split(/\s*(?:,|;|\/|&|\band\b|\baur\b)\s*/i).filter(Boolean);
+        const picked = new Set();
+        for (const p of parts) {
+          const n = matchByLabel(els, p, ariaLabelOf);
+          if (!n) {
+            mark(first, false);
+            return fail(key, raw, "option_unavailable", `no option "${p}"`);
+          }
+          picked.add(n);
+        }
+        want = new Map(els.map((n) => [n, picked.has(n)]));
+      }
+      for (const [n, on] of want) if (isChecked(n) !== on) press(n);
+      const ok = !!(await waitFor(() => [...want].every(([n, on]) => isChecked(n) === on), 600));
+      mark(first, ok);
+      if (!ok) return fail(key, raw, "not_applied");
+      const value = multi ? els.filter(isChecked).map(ariaLabelOf).join(", ") : isChecked(first) ? "yes" : "";
+      return { field: key, ok: true, value };
+    }
+
+    if (widget === "aria-listbox") {
+      const box = first;
+      const selected = () =>
+        global.TalkFillPage.listboxOptions(box).find((o) => o.getAttribute("aria-selected") === "true") || null;
+      if (op === "clear" || !raw.trim()) return fail(key, raw, "not_applied", "cannot clear this list");
+      const target = matchByLabel(global.TalkFillPage.listboxOptions(box), raw, ariaLabelOf);
+      if (!target) {
+        mark(box, false);
+        return fail(key, raw, "option_unavailable", `option "${raw}" not available`);
+      }
+      const want = ariaLabelOf(target);
+      const done = () => {
+        const s = selected();
+        return s && norm(ariaLabelOf(s)) === norm(want);
+      };
+      if (!done()) {
+        press(box); // open the list
+        await sleep(150);
+        // The open list may be a pop-up copy of the options; click the visible one.
+        const copies = Array.from(document.querySelectorAll("[role='option']")).filter(
+          (o) => norm(ariaLabelOf(o)) === norm(want) && o.getClientRects().length,
+        );
+        press(copies[copies.length - 1] || target);
+        await waitFor(done, Math.min(opts.optionTimeoutMs, 1500));
+        if (!done() && box.getAttribute("aria-expanded") === "true") {
+          box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        }
+      }
+      const ok = !!done();
+      mark(box, ok);
+      return ok ? { field: key, ok: true, value: want } : fail(key, raw, "not_applied");
+    }
+    return fail(key, raw, "not_applied", "unsupported widget");
+  }
+
   function fail(key, value, code, error) {
     return { field: key, ok: false, value: String(value ?? ""), code, error: error || code };
   }
@@ -251,6 +384,8 @@
     if (forbiddenControl(key, els, found.label)) return fail(key, "", "forbidden");
 
     const first = els[0];
+
+    if (/^aria-/.test(found.widget || "")) return applyAria(key, found.widget, els, op, raw, opts);
 
     if (first instanceof HTMLInputElement && first.type === "radio") {
       if (op === "clear" || raw.trim() === "") {
@@ -383,7 +518,9 @@
   async function applyActions(actions, opts) {
     const optionTimeoutMs = opts && opts.optionTimeoutMs != null ? opts.optionTimeoutMs : 4000;
     const registry = global.TalkFillPage.registry;
-    const order = Array.from(document.querySelectorAll("input, textarea, select"));
+    const order = Array.from(
+      document.querySelectorAll("input, textarea, select, [role='radio'], [role='checkbox'], [role='listbox']"),
+    );
     const list = (Array.isArray(actions) ? actions : []).filter(Boolean).map((a) => {
       const key = String(a.field ?? "");
       const entry = registry.get(key);

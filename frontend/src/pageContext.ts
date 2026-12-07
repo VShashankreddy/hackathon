@@ -39,5 +39,5 @@ export function buildPageContext(schema: FormSchema): PageContext {
     .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
     .join("\n\n")
     .slice(0, MAX_TEXT);
-  return { url: location.href, title: document.title, text, fields };
+  return { url: location.href, title: document.title, text, fields, form: "cpgrams-replica" };
 }

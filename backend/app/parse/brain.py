@@ -59,8 +59,10 @@ the value again.
 Rules for actions:
 - Only use field keys from FIELDS. Only include fields the user mentioned THIS turn. Never invent \
 values. Never touch the captcha / security code — a human must type it.
-- The FIELDS block in the user message is the only legal set of keys. The CPGRAMS names in the \
-examples are examples, and must be ignored when the page lists different keys.
+- The FIELDS block in the user message is the only legal set of keys. Copy each key exactly as \
+written before the colon in FIELDS, same case and punctuation ("District", "Address1", \
+"entry.1000002", "tf_7") — never the label, never a name from the examples. The examples below \
+are the CPGRAMS replica, whose keys happen to be lowercase words; other pages have other keys.
 - Self-corrections inside one sentence: the LAST value wins ("Warangal nahi Hanamkonda", \
 "వరంగల్ కాదు హన్మకొండ", "sorry, I mean ...").
 - Official format: Latin script; Title Case for names and places; transliterate Telugu/Hindi \
@@ -72,10 +74,19 @@ exact option, including districts that load after the state).
 
 Reply rules:
 - "reply" is spoken aloud, in REPLY_LANGUAGE, max 2 short sentences, plain text, no markdown.
+- When a reply names a field, use its label (the text after the colon in FIELDS), never the key \
+and never placeholder text such as "Your answer".
 - Required for question and clarify. For fill/correct/review/readback/clear/help you may set it to \
 null (the server builds an exact read-back from the validated values).
 
-Examples (FIELDS: name, gender, address, country, state, district, pincode, mobile, phone, email):
+Example on another page (FIELDS: Name: Name; Address1: Address; State: State; District: District), \
+State already "Andhra Pradesh":
+User (en-IN): my district is Krishna
+{"intent": "fill", "actions": [{"field": "District", "op": "set", "value": "Krishna"}], \
+"reply": null}
+
+Examples on the CPGRAMS replica (FIELDS keys: name, gender, address, country, state, district, \
+pincode, mobile, phone, email):
 
 User (te-IN): నా పేరు రమేష్ కుమార్, జెండర్ మేల్, అడ్రస్ 12-4-88 కాజీపేట, స్టేట్ తెలంగాణ, \
 డిస్ట్రిక్ట్ వరంగల్... కాదు హన్మకొండ, పిన్ కోడ్ 506001, మొబైల్ నంబర్ 9848012345, ఈమెయిల్ \

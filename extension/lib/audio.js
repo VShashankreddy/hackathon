@@ -70,9 +70,78 @@
     return encodeWav(rendered.getChannelData(0), TARGET_RATE);
   }
 
+  // ------------------------------------------------------------ warm microphone
+  // Opening the mic takes 200–800 ms; the first word was lost when it opened on press.
+  // The panel keeps one stream open while it is visible (openMic / closeMic).
+
+  const CONSTRAINTS = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } };
+  let warm = null; // MediaStream
+  let warmPending = null;
+
+  function micError(e) {
+    const err = new Error(
+      e && e.name === "NotAllowedError"
+        ? "Microphone permission denied."
+        : `Microphone unavailable: ${e && e.message}`,
+    );
+    err.name = e && e.name;
+    return err;
+  }
+
+  const live = (stream) => !!stream && stream.getAudioTracks().some((t) => t.readyState === "live");
+
+  /** Open (or reuse) the shared stream. Resolves when the mic is ready. */
+  async function openMic() {
+    if (live(warm)) return warm;
+    if (!warmPending) {
+      warmPending = navigator.mediaDevices
+        .getUserMedia(CONSTRAINTS)
+        .then((stream) => {
+          warm = stream;
+          return stream;
+        })
+        .catch((e) => {
+          throw micError(e);
+        })
+        .finally(() => {
+          warmPending = null;
+        });
+    }
+    return warmPending;
+  }
+
+  function closeMic() {
+    if (warm) warm.getTracks().forEach((t) => t.stop());
+    warm = null;
+  }
+
+  function micOpen() {
+    return live(warm);
+  }
+
+  /** Short "go ahead" tone, played once the recorder is running. */
+  function beep() {
+    try {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.09);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.1);
+      osc.onended = () => ctx.close().catch(() => {});
+    } catch {
+      /* cosmetic */
+    }
+  }
+
   /**
-   * Start recording. If the user releases before the mic is ready, stop()
-   * resolves to null. Errors (permission denied, no device) reject `ready`.
+   * Start recording on the warm stream (or open one). `ready` resolves when
+   * MediaRecorder has actually started — only then may the UI say "Listening".
+   * If the user releases before that, stop() resolves to null. Errors
+   * (permission denied, no device) reject `ready`.
    */
   function startRecording(onLevel) {
     let stream = null;
@@ -81,39 +150,33 @@
     let raf = 0;
     let cancelled = false;
     let startedAt = 0;
+    const pressedAt = performance.now();
     const chunks = [];
 
     const cleanup = () => {
       cancelAnimationFrame(raf);
-      if (stream) stream.getTracks().forEach((t) => t.stop());
+      // The shared stream stays open for the next press; the panel closes it when hidden.
       if (audioCtx) audioCtx.close().catch(() => {});
       if (onLevel) onLevel(0);
     };
 
     const ready = (async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-        });
-      } catch (e) {
-        const err = new Error(
-          e && e.name === "NotAllowedError"
-            ? "Microphone permission denied."
-            : `Microphone unavailable: ${e && e.message}`,
-        );
-        err.name = e && e.name;
-        throw err;
-      }
+      const wasWarm = live(warm);
+      stream = wasWarm ? warm : await openMic();
       if (cancelled) {
         cleanup();
-        return;
+        return null;
       }
       const mime = pickMime();
       recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
-      recorder.start(250);
+      await new Promise((resolve, reject) => {
+        recorder.onstart = () => resolve();
+        recorder.onerror = (ev) => reject(micError(ev.error || new Error("recorder error")));
+        recorder.start(250);
+      });
       startedAt = performance.now();
 
       if (onLevel) {
@@ -136,6 +199,7 @@
           /* level meter is cosmetic */
         }
       }
+      return { delayMs: Math.round(startedAt - pressedAt), warm: wasWarm };
     })();
 
     return {
@@ -150,6 +214,7 @@
           cleanup();
           return null;
         }
+        if (cancelled) return null;
         const rec = recorder;
         const done = new Promise((resolve) => {
           rec.onstop = () => resolve();
@@ -174,5 +239,14 @@
     };
   }
 
-  global.TalkFillAudio = { recorderSupported, startRecording, toWav16k, encodeWav };
+  global.TalkFillAudio = {
+    recorderSupported,
+    openMic,
+    closeMic,
+    micOpen,
+    beep,
+    startRecording,
+    toWav16k,
+    encodeWav,
+  };
 })(typeof self !== "undefined" ? self : window);

@@ -69,13 +69,20 @@ REASONS: dict[str, dict[str, str]] = {
         "empty": "was empty",
         "captcha": "must be typed by you",
         "unknown_field": "is not on this form",
+        # "{label}" marks where the field name goes; otherwise it leads the sentence.
         "option_unavailable": (
-            "— I couldn't set it, that option is not available. Please choose it yourself"
+            "I couldn't fill {label}: that option is not available. Please choose it yourself"
         ),
-        "field_not_found": "— I couldn't find it on the page. Please fill it yourself",
+        "field_not_found": (
+            "I couldn't fill {label}: it is not on the page. Please fill it yourself"
+        ),
         "forbidden": "must be filled by you",
-        "not_applied": "— I couldn't set it. Please choose it yourself",
-        "page_unreachable": "— I couldn't reach the page to fill it. Please fill it yourself",
+        "not_applied": (
+            "I couldn't fill {label}: the page did not accept it. Please fill it yourself"
+        ),
+        "page_unreachable": (
+            "I couldn't fill {label}: I couldn't reach the page. Please fill it yourself"
+        ),
     },
     "hi-IN": {
         "digits6": "में 6 अंक होने चाहिए",
@@ -308,7 +315,9 @@ def turn_text(
         if code in FILL_FAILURES:
             # The page refused the value: the user picks it, saying it again won't help.
             end = "।" if lang == "hi-IN" else "."
-            parts.append(f"{_label(lang, r['field'], labels)} {reason}{end}")
+            label = _label(lang, r["field"], labels)
+            text = reason.format(label=label) if "{label}" in reason else f"{label} {reason}"
+            parts.append(f"{text}{end}")
         else:
             parts.append(f"{_label(lang, r['field'], labels)} {reason}, {P['again']}")
     if not parts:

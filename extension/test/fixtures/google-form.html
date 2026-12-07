@@ -1,0 +1,126 @@
+<!doctype html>
+<!--
+  Structure of a Google Forms /viewform page (Dec 2026), trimmed: obfuscated class names
+  removed, no personal data. What matters is kept as Google renders it:
+  - each question is a [role=listitem] with a [role=heading] title and a "*" span
+    (aria-label "Required question");
+  - Name / Phone inputs use aria-labelledby; Address / Comments textareas carry
+    aria-label="Your answer" and no labelledby; the collected Email input has
+    aria-label="Your email"; a "Your answer" placeholder div sits next to each box;
+  - choices are role=radio / role=checkbox / role=listbox <div>s, answers kept in
+    hidden inputs named entry.<id>.
+  The small script imitates Google's click handling.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Contact details</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; }
+      [role="listitem"] { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 12px 0; }
+      .ph { color: #888; font-size: 13px; }
+      [role="radio"], [role="checkbox"], [role="option"] { cursor: pointer; padding: 2px 0; }
+      [aria-checked="true"]::before, [aria-selected="true"]::before { content: "● "; }
+      [role="listbox"] [role="option"] { display: none; }
+      [role="listbox"] [role="option"][aria-selected="true"],
+      [role="listbox"][aria-expanded="true"] [role="option"] { display: block; }
+    </style>
+  </head>
+  <body>
+    <form action="#" method="POST" id="mG61Hd" onsubmit="window.__submitted = true; return false;">
+      <div role="heading" aria-level="1">Contact details</div>
+      <div>Please fill this in. * Indicates required question</div>
+      <div role="list">
+        <!-- Collected email: input labelled only "Your email" -->
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i1">Email<span aria-label="Required question"> *</span></div>
+          <input type="email" autocomplete="email" aria-label="Your email" required aria-describedby="i2" />
+          <div class="ph" aria-hidden="true">Your email</div>
+          <div id="i2"></div>
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i5"><span>Name</span><span id="i8" aria-label="Required question"> *</span></div>
+          <input type="text" aria-labelledby="i5 i8" required dir="auto" />
+          <div class="ph" aria-hidden="true">Your answer</div>
+          <input type="hidden" name="entry.1000001" value="" />
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i9"><span>Address</span><span aria-label="Required question"> *</span></div>
+          <textarea aria-label="Your answer" required rows="1"></textarea>
+          <div class="ph" aria-hidden="true">Your answer</div>
+          <input type="hidden" name="entry.1000002" value="" />
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i13"><span>Phone number</span></div>
+          <input type="text" aria-labelledby="i13" dir="auto" />
+          <div class="ph" aria-hidden="true">Your answer</div>
+          <input type="hidden" name="entry.1000003" value="" />
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i17"><span>Gender</span><span aria-label="Required question"> *</span></div>
+          <div role="radiogroup" aria-labelledby="i17" aria-required="true">
+            <label><div role="radio" data-value="Male" aria-checked="false" tabindex="0"></div><span>Male</span></label>
+            <label><div role="radio" data-value="Female" aria-checked="false" tabindex="0"></div><span>Female</span></label>
+            <label><div role="radio" data-value="Prefer not to say" aria-checked="false" tabindex="0"></div><span>Prefer not to say</span></label>
+          </div>
+          <input type="hidden" name="entry.1000004" value="" />
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i25"><span>How can we contact you?</span></div>
+          <div role="list" aria-labelledby="i25">
+            <div role="listitem"><label><div role="checkbox" aria-label="Phone" data-answer-value="Phone" aria-checked="false" tabindex="0"></div><span>Phone</span></label></div>
+            <div role="listitem"><label><div role="checkbox" aria-label="Email" data-answer-value="Email" aria-checked="false" tabindex="0"></div><span>Email</span></label></div>
+            <div role="listitem"><label><div role="checkbox" aria-label="WhatsApp" data-answer-value="WhatsApp" aria-checked="false" tabindex="0"></div><span>WhatsApp</span></label></div>
+          </div>
+          <input type="hidden" name="entry.1000005" value="" />
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i33"><span>State</span><span aria-label="Required question"> *</span></div>
+          <div role="listbox" aria-labelledby="i33" aria-expanded="false" tabindex="0">
+            <div role="option" data-value="" aria-selected="true"><span>Choose</span></div>
+            <div role="option" data-value="Andhra Pradesh" aria-selected="false"><span>Andhra Pradesh</span></div>
+            <div role="option" data-value="Telangana" aria-selected="false"><span>Telangana</span></div>
+          </div>
+          <input type="hidden" name="entry.1000006" value="" />
+        </div>
+
+        <div role="listitem">
+          <div role="heading" aria-level="3" id="i40"><span>Comments</span></div>
+          <textarea aria-label="Your answer" rows="1"></textarea>
+          <div class="ph" aria-hidden="true">Your answer</div>
+          <input type="hidden" name="entry.1000007" value="" />
+        </div>
+      </div>
+      <div role="button" id="submitBtn" tabindex="0" onclick="window.__submitted = true">Submit</div>
+    </form>
+    <script>
+      const hiddenOf = (n) => n.closest('[role="list"] > [role="listitem"], form > [role="list"] > [role="listitem"]');
+      document.addEventListener("click", (e) => {
+        const radio = e.target.closest('[role="radio"]');
+        if (radio) {
+          radio.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]').forEach((r) => r.setAttribute("aria-checked", String(r === radio)));
+          return;
+        }
+        const box = e.target.closest('[role="checkbox"]');
+        if (box) {
+          box.setAttribute("aria-checked", String(box.getAttribute("aria-checked") !== "true"));
+          return;
+        }
+        const opt = e.target.closest('[role="option"]');
+        const list = e.target.closest('[role="listbox"]');
+        if (opt && list && list.getAttribute("aria-expanded") === "true") {
+          list.querySelectorAll('[role="option"]').forEach((o) => o.setAttribute("aria-selected", String(o === opt)));
+          list.setAttribute("aria-expanded", "false");
+          return;
+        }
+        if (list) list.setAttribute("aria-expanded", "true");
+      });
+    </script>
+  </body>
+</html>
